@@ -65,6 +65,8 @@ export function BlogPage({ dark }: { dark: boolean }) {
     const p = Number(params.get("post"));
     return Number.isSafeInteger(p) && p > 0 ? p : null;
   });
+  const selectedIdRef = React.useRef<number | "new" | null>(selectedId);
+  selectedIdRef.current = selectedId;
 
   React.useEffect(() => {
     if (selectedId === null && listData?.posts.length) {
@@ -315,12 +317,14 @@ export function BlogPage({ dark }: { dark: boolean }) {
   );
 
   const applyServerResultPreservingPendingEdits = React.useCallback(
-    (serverPost: BlogPostFull, submittedSnapshot: string) => {
+    (serverPost: BlogPostFull, submittedSnapshot: string, submittedTargetId: number | "new" | null) => {
+      // Never apply a stale response onto a different post if the user switched editors mid-flight.
+      if (selectedIdRef.current !== submittedTargetId) return;
       setSelectedId(serverPost.id);
       if (currentSnapshotRef.current === submittedSnapshot) {
         hydrateFromPost(serverPost);
       } else {
-        // User typed additional edits while the mutation was in flight: advance revision & baseline without clobbering.
+        // User typed additional edits on the same post while the mutation was in flight: advance revision & baseline without clobbering.
         setRevision(serverPost.revision);
         setStaleConflict(false);
         setSavedSnapshot(snapshotForPost(serverPost));
@@ -331,19 +335,25 @@ export function BlogPage({ dark }: { dark: boolean }) {
   );
 
   const saveMut = useMutation({
-    mutationFn: async (submittedSnapshot: string) => {
+    mutationFn: async ({
+      submittedSnapshot,
+      submittedTargetId,
+    }: {
+      submittedSnapshot: string;
+      submittedTargetId: number | "new" | null;
+    }) => {
       const payload = buildPayload();
       const saved =
-        selectedId === "new"
+        submittedTargetId === "new"
           ? await apiFetch<BlogPostFull>("/api/v1/blog/posts", { method: "POST", body: payload })
-          : await apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}`, {
+          : await apiFetch<BlogPostFull>(`/api/v1/blog/posts/${submittedTargetId}`, {
               method: "PUT",
               body: { ...payload, revision },
             });
-      return { saved, submittedSnapshot };
+      return { saved, submittedSnapshot, submittedTargetId };
     },
-    onSuccess: ({ saved, submittedSnapshot }) => {
-      applyServerResultPreservingPendingEdits(saved, submittedSnapshot);
+    onSuccess: ({ saved, submittedSnapshot, submittedTargetId }) => {
+      applyServerResultPreservingPendingEdits(saved, submittedSnapshot, submittedTargetId);
       toast(`Saved draft rev ${saved.revision}`);
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", saved.id] });
@@ -357,8 +367,14 @@ export function BlogPage({ dark }: { dark: boolean }) {
   });
 
   const publishMut = useMutation({
-    mutationFn: async (submittedSnapshot: string) => {
-      let postId = selectedId;
+    mutationFn: async ({
+      submittedSnapshot,
+      submittedTargetId,
+    }: {
+      submittedSnapshot: string;
+      submittedTargetId: number | "new" | null;
+    }) => {
+      let postId = submittedTargetId;
       let rev = revision;
       if (postId === "new") {
         const created = await apiFetch<BlogPostFull>("/api/v1/blog/posts", {
@@ -379,10 +395,10 @@ export function BlogPage({ dark }: { dark: boolean }) {
         method: "POST",
         body: { revision: rev },
       });
-      return { pub, submittedSnapshot };
+      return { pub, submittedSnapshot, submittedTargetId };
     },
-    onSuccess: ({ pub, submittedSnapshot }) => {
-      applyServerResultPreservingPendingEdits(pub, submittedSnapshot);
+    onSuccess: ({ pub, submittedSnapshot, submittedTargetId }) => {
+      applyServerResultPreservingPendingEdits(pub, submittedSnapshot, submittedTargetId);
       toast(`Published /blog/${pub.slug}`);
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", pub.id] });
@@ -566,11 +582,21 @@ export function BlogPage({ dark }: { dark: boolean }) {
                   {isPinned ? "Pinned" : "Pin"}
                 </Button>
               )}
-              <Button size="sm" variant="outline" disabled={saveMut.isPending} onClick={() => saveMut.mutate(currentSnapshot)}>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={saveMut.isPending}
+                onClick={() => saveMut.mutate({ submittedSnapshot: currentSnapshot, submittedTargetId: selectedId })}
+              >
                 Save Draft
               </Button>
               {selectedId !== null && (
-                <Button size="sm" variant="default" disabled={publishMut.isPending || saveMut.isPending} onClick={() => publishMut.mutate(currentSnapshot)}>
+                <Button
+                  size="sm"
+                  variant="default"
+                  disabled={publishMut.isPending || saveMut.isPending}
+                  onClick={() => publishMut.mutate({ submittedSnapshot: currentSnapshot, submittedTargetId: selectedId })}
+                >
                   {isDirty || selectedId === "new" ? "Save & Publish" : `Publish rev ${revision}`}
                 </Button>
               )}

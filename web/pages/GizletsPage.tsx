@@ -376,6 +376,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onSuccess: () => {
       toast(`Updated visibility for ${repo}`);
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
     },
@@ -388,6 +389,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onSuccess: (_res, on) => {
       toast(on ? `Marked ${repo} awesome` : `Removed awesome from ${repo}`);
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
     },
     onError: (err) => toast(err instanceof Error ? err.message : "Failed to update mark", "error"),
@@ -409,6 +411,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onSuccess: () => {
       toast(`Permanently deleted ${repo}`);
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
       setDeleteDialog(false);
       onClose();
