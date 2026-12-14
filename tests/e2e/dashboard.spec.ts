@@ -238,5 +238,17 @@ test.describe("Gizlet Dashboard E2E", () => {
     await zhPage.goto("/overview");
     await expect(zhPage.getByRole("heading", { name: "登录 Gizlet 控制台" })).toBeVisible();
     await zhCtx.close();
+
+    // 4. Switching away from a URL containing ?lang=zh-CN removes lang (preserving other query params) and persists across reload
+    await page.goto("/gizlets?lang=zh-CN&tab=featured");
+    await expect(page.getByRole("heading", { name: "应用与商店精选" })).toBeVisible();
+    await page.getByRole("button", { name: "EN", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Gizlets & Store Featured" })).toBeVisible();
+    const afterSwitchUrl = new URL(page.url());
+    expect(afterSwitchUrl.searchParams.has("lang")).toBe(false);
+    expect(afterSwitchUrl.searchParams.get("tab")).toBe("featured");
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Gizlets & Store Featured" })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
   });
 });
