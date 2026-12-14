@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect } from "@/components/ui/input";
 import { Table, Tabs, TabsContent, TabsList, TabsTrigger, Td, Th } from "@/components/ui/primitives";
@@ -15,7 +16,7 @@ interface OpsHealthResponse {
       dev: { tag: string; uploaded_at: string | null; signed: boolean } | null;
     };
     macos: { tag: string; uploaded_at: string | null; signed: boolean } | null;
-    windows: { version: string; uploaded_at: string | null } | null;
+    windows: { tag: string; version: string; uploaded_at: string | null; signed: boolean } | null;
   };
   cleanup: {
     cloud_trash_count: number;
@@ -66,6 +67,8 @@ const TARGET_TYPES = [
   "session",
 ] as const;
 
+const AUDIT_PAGE_SIZE = 50;
+
 export function OpsPage({ session }: { session: SessionInfo }) {
   const canSeeHealth = session.abilities.ops_health;
   const [tab, setTab] = React.useState<"health" | "audit">(canSeeHealth ? "health" : "audit");
@@ -73,7 +76,12 @@ export function OpsPage({ session }: { session: SessionInfo }) {
   const [actionFilter, setActionFilter] = React.useState("");
   const [targetTypeFilter, setTargetTypeFilter] = React.useState("");
   const [targetIdFilter, setTargetIdFilter] = React.useState("");
+  const [auditOffset, setAuditOffset] = React.useState(0);
   const [expandedId, setExpandedId] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    setAuditOffset(0);
+  }, [actorFilter, actionFilter, targetTypeFilter, targetIdFilter]);
 
   const { data: healthData, isLoading: loadingHealth } = useQuery({
     queryKey: ["ops-health"],
@@ -87,9 +95,10 @@ export function OpsPage({ session }: { session: SessionInfo }) {
     if (actionFilter.trim()) p.set("action", actionFilter.trim());
     if (targetTypeFilter) p.set("target_type", targetTypeFilter);
     if (targetIdFilter.trim()) p.set("target_id", targetIdFilter.trim());
-    p.set("limit", "100");
+    p.set("limit", String(AUDIT_PAGE_SIZE));
+    p.set("offset", String(auditOffset));
     return p.toString();
-  }, [actorFilter, actionFilter, targetTypeFilter, targetIdFilter]);
+  }, [actorFilter, actionFilter, targetTypeFilter, targetIdFilter, auditOffset]);
 
   const { data: auditData, isLoading: loadingAudit } = useQuery({
     queryKey: ["audit-logs", auditQs],
@@ -165,10 +174,11 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                   <Card>
                     <CardHeader>
                       <CardTitle>Windows App</CardTitle>
+                      {healthData?.releases.windows?.signed && <Badge variant="success">signed</Badge>}
                     </CardHeader>
                     <CardContent>
                       <div className="font-mono text-base font-bold">
-                        {healthData?.releases.windows?.version ?? "—"}
+                        {healthData?.releases.windows?.tag ?? healthData?.releases.windows?.version ?? "—"}
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
                         {formatRelative(healthData?.releases.windows?.uploaded_at)}
@@ -394,6 +404,31 @@ export function OpsPage({ session }: { session: SessionInfo }) {
               )}
             </tbody>
           </Table>
+
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span className="font-mono">
+              Showing {auditOffset + 1}–{auditOffset + (auditData?.logs.length ?? 0)}
+              {auditData?.more ? "+" : ""}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={auditOffset === 0 || loadingAudit}
+                onClick={() => setAuditOffset((o) => Math.max(0, o - AUDIT_PAGE_SIZE))}
+              >
+                Previous
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!auditData?.more || loadingAudit}
+                onClick={() => setAuditOffset((o) => o + AUDIT_PAGE_SIZE)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
         </TabsContent>
       </Tabs>
     </div>

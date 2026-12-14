@@ -117,15 +117,35 @@ test.describe("Gizlet Dashboard E2E", () => {
     expect(parsed.cookieErr).toBe(true);
     expect(parsed.fetchOk).toBe(false);
 
-    // Save draft, then make an unsaved edit and click Save & Publish directly (must preserve the edit!)
+    // Save draft, then verify mid-save edits are preserved across a delayed PUT response
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText(/Saved draft rev 1/i)).toBeVisible();
 
-    await page.getByPlaceholder("Title (en)").fill("Sandbox Isolation Proof Updated");
+    let releaseDelayedSave!: () => void;
+    const delayedGate = new Promise<void>((resolve) => {
+      releaseDelayedSave = resolve;
+    });
+    await page.route("**/api/v1/blog/posts/*", async (route) => {
+      if (route.request().method() === "PUT") {
+        await delayedGate;
+      }
+      await route.continue();
+    });
+
+    await page.getByPlaceholder("Title (en)").fill("First In-Flight Title");
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    // Edit again while the PUT is still in flight
+    await page.getByPlaceholder("Title (en)").fill("Typed While Saving");
+    releaseDelayedSave();
+    await expect(page.getByText(/Saved draft rev 2/i)).toBeVisible();
+    await expect(page.getByPlaceholder("Title (en)")).toHaveValue("Typed While Saving");
+    await page.unroute("**/api/v1/blog/posts/*");
+
+    // Clicking Save & Publish preserves the unsaved edit and publishes it cleanly
     await expect(page.getByRole("button", { name: "Save & Publish" })).toBeVisible();
     await page.getByRole("button", { name: "Save & Publish" }).click();
     await expect(page.getByText(/Published \/blog\/e2e-sandbox-test/i)).toBeVisible();
-    await expect(page.getByPlaceholder("Title (en)")).toHaveValue("Sandbox Isolation Proof Updated");
+    await expect(page.getByPlaceholder("Title (en)")).toHaveValue("Typed While Saving");
 
     // Verify Fame Seasons tab renders API fields properly (no [object Object] or missing state/date)
     await page.goto("/users");

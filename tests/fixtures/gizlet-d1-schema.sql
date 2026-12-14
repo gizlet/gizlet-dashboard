@@ -34,19 +34,6 @@ CREATE TABLE gizlets (
 CREATE INDEX gizlets_listed ON gizlets (visibility, updated_at DESC);
 CREATE INDEX gizlets_category ON gizlets (visibility, category, updated_at DESC);
 CREATE INDEX gizlets_owner ON gizlets (owner COLLATE NOCASE);
-CREATE TABLE collections (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  titles TEXT NOT NULL DEFAULT '{}',
-  layout TEXT NOT NULL DEFAULT 'row', -- hero | row | grid
-  position INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE collection_items (
-  collection_id TEXT NOT NULL REFERENCES collections (id) ON DELETE CASCADE,
-  repo TEXT NOT NULL,
-  position INTEGER NOT NULL,
-  PRIMARY KEY (collection_id, repo)
-);
 CREATE TABLE misses (
   repo TEXT PRIMARY KEY,
   checked_at INTEGER NOT NULL
@@ -220,20 +207,6 @@ CREATE TABLE deleted_gizlets (
   purged_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX deleted_gizlets_purged ON deleted_gizlets (purged_at);
-CREATE TRIGGER remove_gizlet AFTER INSERT ON deleted_gizlets BEGIN
-  DELETE FROM links WHERE gizlet = 'repo:' || NEW.repo OR
-    (repository_id = (SELECT repository_id FROM gizlets WHERE repo = NEW.repo)
-     AND NOT EXISTS (SELECT 1 FROM gizlets WHERE repo != NEW.repo AND repository_id = links.repository_id));
-  DELETE FROM collection_items WHERE repo = NEW.repo;
-  DELETE FROM packages WHERE repo = NEW.repo;
-  DELETE FROM releases WHERE repo = NEW.repo;
-  DELETE FROM marks WHERE repo = NEW.repo;
-  DELETE FROM ratings WHERE repo = NEW.repo;
-  DELETE FROM likes WHERE repo = NEW.repo;
-  DELETE FROM comments WHERE repo = NEW.repo;
-  DELETE FROM misses WHERE repo = NEW.repo;
-  DELETE FROM gizlets WHERE repo = NEW.repo;
-END;
 CREATE TRIGGER prevent_gizlet_reindex BEFORE INSERT ON gizlets
 WHEN EXISTS (SELECT 1 FROM deleted_gizlets WHERE repo = NEW.repo) BEGIN
   SELECT RAISE(ABORT, 'deleted gizlet');
@@ -517,5 +490,18 @@ CREATE TRIGGER remove_gizlet_management AFTER INSERT ON deleted_gizlets BEGIN
   DELETE FROM hosted_tags WHERE repo = NEW.repo;
 END;
 CREATE INDEX gizlets_fame ON gizlets (visibility, flame DESC, updated_at DESC, repo ASC);
+CREATE TRIGGER remove_gizlet AFTER INSERT ON deleted_gizlets BEGIN
+  DELETE FROM links WHERE gizlet = 'repo:' || NEW.repo OR
+    (repository_id = (SELECT repository_id FROM gizlets WHERE repo = NEW.repo)
+     AND NOT EXISTS (SELECT 1 FROM gizlets WHERE repo != NEW.repo AND repository_id = links.repository_id));
+  DELETE FROM packages WHERE repo = NEW.repo;
+  DELETE FROM releases WHERE repo = NEW.repo;
+  DELETE FROM marks WHERE repo = NEW.repo;
+  DELETE FROM ratings WHERE repo = NEW.repo;
+  DELETE FROM likes WHERE repo = NEW.repo;
+  DELETE FROM comments WHERE repo = NEW.repo;
+  DELETE FROM misses WHERE repo = NEW.repo;
+  DELETE FROM gizlets WHERE repo = NEW.repo;
+END;
 
 INSERT OR IGNORE INTO seasons (number, started_at, tiers) VALUES (0, CAST(strftime('%s', 'now') AS INTEGER) * 1000, '[0,100,300,800,2000,5000,10000]');
