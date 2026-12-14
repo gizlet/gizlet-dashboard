@@ -34,7 +34,10 @@ export const TabsList = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <TabsPrimitive.List
     ref={ref}
-    className={cn("inline-flex items-center gap-0.5 rounded-md border border-border bg-muted p-0.5 text-muted-foreground", className)}
+    className={cn(
+      "inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-md border border-border bg-muted p-0.5 text-muted-foreground",
+      className,
+    )}
     {...props}
   />
 ));
@@ -47,7 +50,7 @@ export const TabsTrigger = React.forwardRef<
   <TabsPrimitive.Trigger
     ref={ref}
     className={cn(
-      "inline-flex cursor-pointer items-center justify-center rounded-sm px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-all data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs",
+      "inline-flex h-7 cursor-pointer items-center justify-center rounded-sm px-2.5 text-xs font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/60 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs",
       className,
     )}
     {...props}
@@ -55,7 +58,13 @@ export const TabsTrigger = React.forwardRef<
 ));
 TabsTrigger.displayName = "TabsTrigger";
 
-export const TabsContent = TabsPrimitive.Content;
+export const TabsContent = React.forwardRef<
+  React.ComponentRef<typeof TabsPrimitive.Content>,
+  React.ComponentPropsWithoutRef<typeof TabsPrimitive.Content>
+>(({ className, ...props }, ref) => (
+  <TabsPrimitive.Content ref={ref} className={cn("focus-visible:outline-none", className)} {...props} />
+));
+TabsContent.displayName = "TabsContent";
 
 export const Dialog = DialogPrimitive.Root;
 export const DialogTrigger = DialogPrimitive.Trigger;
@@ -71,7 +80,7 @@ export function DialogContent({
       <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[1px]" />
       <DialogPrimitive.Content
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 rounded-lg border border-border bg-popover p-5 text-popover-foreground shadow-xl focus:outline-none",
+          "fixed left-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[min(520px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-popover p-5 text-popover-foreground shadow-xl focus:outline-none sm:p-6",
           className,
         )}
         {...props}
@@ -89,11 +98,11 @@ export function DialogContent({
 }
 
 export function DialogTitle({ className, ...props }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Title>) {
-  return <DialogPrimitive.Title className={cn("text-sm font-semibold", className)} {...props} />;
+  return <DialogPrimitive.Title className={cn("pr-7 text-sm font-semibold leading-snug", className)} {...props} />;
 }
 
 export function DialogDescription({ className, ...props }: React.ComponentPropsWithoutRef<typeof DialogPrimitive.Description>) {
-  return <DialogPrimitive.Description className={cn("mt-1 text-xs text-muted-foreground", className)} {...props} />;
+  return <DialogPrimitive.Description className={cn("mt-1.5 text-xs leading-relaxed text-muted-foreground", className)} {...props} />;
 }
 
 export const Sheet = DialogPrimitive.Root;
@@ -119,10 +128,24 @@ export function SheetContent({
   );
 }
 
-export function Table({ className, ...props }: React.TableHTMLAttributes<HTMLTableElement>) {
+export interface TableProps extends React.TableHTMLAttributes<HTMLTableElement> {
+  embedded?: boolean;
+  wrapperClassName?: string;
+}
+
+export function Table({ className, embedded = false, wrapperClassName, ...props }: TableProps) {
   return (
-    <div className="w-full overflow-x-auto rounded-lg border border-border bg-card">
-      <table className={cn("w-full border-collapse text-left text-xs", className)} {...props} />
+    <div
+      className={cn(
+        "w-full overflow-x-auto",
+        embedded ? "rounded-b-lg" : "rounded-lg border border-border bg-card shadow-xs",
+        wrapperClassName,
+      )}
+    >
+      <table
+        className={cn("w-full border-collapse text-left text-xs [&_tbody_tr:last-child_td]:border-b-0", className)}
+        {...props}
+      />
     </div>
   );
 }
@@ -131,7 +154,7 @@ export function Th({ className, ...props }: React.ThHTMLAttributes<HTMLTableCell
   return (
     <th
       className={cn(
-        "border-b border-border bg-sidebar px-3 py-2.5 text-[11px] font-medium text-muted-foreground whitespace-nowrap",
+        "border-b border-border bg-sidebar px-4 py-2.5 text-[11px] font-medium text-muted-foreground whitespace-nowrap",
         className,
       )}
       {...props}
@@ -140,5 +163,5 @@ export function Th({ className, ...props }: React.ThHTMLAttributes<HTMLTableCell
 }
 
 export function Td({ className, ...props }: React.TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("border-b border-border px-3 py-2.5 align-middle", className)} {...props} />;
+  return <td className={cn("border-b border-border px-4 py-3 align-middle", className)} {...props} />;
 }

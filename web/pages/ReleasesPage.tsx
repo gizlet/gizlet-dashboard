@@ -99,18 +99,20 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
     onError: (err) => toast(err instanceof Error ? err.message : t("releases.toast.infectFailed"), "error"),
   });
 
+  const colCount = canWrite ? 6 : 5;
+
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-bold tracking-tight">{t("releases.title")}</h1>
-          <p className="text-xs text-muted-foreground">
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-lg font-bold leading-snug tracking-tight">{t("releases.title")}</h1>
+          <p className="text-xs leading-relaxed text-muted-foreground">
             {t("releases.subtitlePrefix")}
             <code>gizlet-mirror</code>
             {t("releases.subtitleSuffix")}
           </p>
         </div>
-        <Badge className="font-mono">{t("releases.queueBadge")}</Badge>
+        <Badge className="shrink-0 font-mono">{t("releases.queueBadge")}</Badge>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -118,9 +120,14 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
           value={q}
           onChange={(e) => setQ(e.target.value)}
           placeholder={t("releases.filterPlaceholder")}
-          className="w-64"
+          className="w-full sm:w-64"
         />
-        <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} aria-label={t("common.status")}>
+        <NativeSelect
+          value={status}
+          onChange={(e) => setStatus(e.target.value)}
+          aria-label={t("common.status")}
+          className="w-full sm:w-auto"
+        >
           <option value="">{t("releases.filter.allStatuses")}</option>
           <option value="pending">{tEnum("relStatus", "pending")}</option>
           <option value="mirroring">{tEnum("relStatus", "mirroring")}</option>
@@ -128,13 +135,18 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
           <option value="ready">{tEnum("relStatus", "ready")}</option>
           <option value="failed">{tEnum("relStatus", "failed")}</option>
         </NativeSelect>
-        <NativeSelect value={scan} onChange={(e) => setScan(e.target.value)} aria-label={t("releases.col.scan")}>
+        <NativeSelect
+          value={scan}
+          onChange={(e) => setScan(e.target.value)}
+          aria-label={t("releases.col.scan")}
+          className="w-full sm:w-auto"
+        >
           <option value="">{t("releases.filter.allScans")}</option>
           <option value="unscanned">{t("releases.filter.unscanned")}</option>
           <option value="clean">{tEnum("scan", "clean")}</option>
           <option value="infected">{tEnum("scan", "infected")}</option>
         </NativeSelect>
-        <Button size="sm" variant={stuckOnly ? "default" : "outline"} onClick={() => setStuckOnly((s) => !s)}>
+        <Button variant={stuckOnly ? "default" : "outline"} onClick={() => setStuckOnly((s) => !s)}>
           {t("releases.filter.stuck")}
         </Button>
       </div>
@@ -153,13 +165,13 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
         <tbody>
           {isLoading ? (
             <tr>
-              <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+              <Td colSpan={colCount} className="py-8 text-center text-muted-foreground">
                 {t("releases.loading")}
               </Td>
             </tr>
           ) : (data?.releases ?? []).length === 0 ? (
             <tr>
-              <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+              <Td colSpan={colCount} className="py-8 text-center text-muted-foreground">
                 {t("releases.empty")}
               </Td>
             </tr>
@@ -172,7 +184,7 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                     {r.tag} · {tEnum("source", r.source)}
                   </div>
                 </Td>
-                <Td>
+                <Td className="whitespace-nowrap">
                   <div className="flex items-center gap-1.5">
                     <Badge variant={r.status === "ready" ? "success" : r.status === "failed" ? "destructive" : "warning"}>
                       {tEnum("relStatus", r.status)}
@@ -180,8 +192,8 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                     {r.stuck && <Badge variant="destructive">{t("releases.stuckBadge")}</Badge>}
                   </div>
                 </Td>
-                <Td className="font-mono">r{r.revision}</Td>
-                <Td>
+                <Td className="whitespace-nowrap font-mono">r{r.revision}</Td>
+                <Td className="whitespace-nowrap">
                   {r.scan?.result === "clean" ? (
                     <Badge variant="success">{tEnum("scan", "clean")}</Badge>
                   ) : r.scan?.result === "infected" ? (
@@ -190,11 +202,11 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                     <Badge>{tEnum("scan", "unscanned")}</Badge>
                   )}
                 </Td>
-                <Td className="max-w-xs">
+                <Td className="max-w-xs break-words">
                   {r.error ? (
                     <span className="text-[11.5px] text-red-600 dark:text-red-400">{r.error}</span>
                   ) : (
-                    <span className="text-muted-foreground">{formatRelative(r.updated_at, locale)}</span>
+                    <span className="whitespace-nowrap text-muted-foreground">{formatRelative(r.updated_at, locale)}</span>
                   )}
                 </Td>
                 {canWrite && (

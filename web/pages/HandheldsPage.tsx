@@ -131,11 +131,11 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
   });
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-bold tracking-tight">{t("handhelds.title")}</h1>
-          <p className="text-xs text-muted-foreground">{t("handhelds.subtitle")}</p>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-lg font-bold leading-snug tracking-tight">{t("handhelds.title")}</h1>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t("handhelds.subtitle")}</p>
         </div>
       </div>
 
@@ -145,15 +145,15 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
           {session.abilities.links && <TabsTrigger value="links">{t("handhelds.tab.links")}</TabsTrigger>}
         </TabsList>
 
-        <TabsContent value="ports" className="flex flex-col gap-3">
+        <TabsContent value="ports" className="flex flex-col gap-3.5">
           <div className="flex flex-wrap items-center gap-2">
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder={t("handhelds.filterPlaceholder")}
-              className="w-64"
+              className="w-full sm:w-64"
             />
-            <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} className="w-40">
+            <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} className="w-full sm:w-44">
               <option value="">{t("handhelds.allStatuses")}</option>
               <option value="developing">{tEnum("port", "developing")}</option>
               <option value="voting">{tEnum("port", "voting")}</option>
@@ -168,7 +168,7 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                 <Th>{t("handhelds.col.handheld")}</Th>
                 <Th>{t("handhelds.col.maker")}</Th>
                 <Th>{t("handhelds.col.hardware")}</Th>
-                <Th className="text-right">{t("handhelds.col.wants")}</Th>
+                <Th className="pr-5 text-right">{t("handhelds.col.wants")}</Th>
                 <Th>{t("handhelds.col.portStatus")}</Th>
                 <Th>{t("handhelds.col.eta")}</Th>
               </tr>
@@ -200,7 +200,7 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                         <div className="text-xs">{h.soc}</div>
                         <div className="text-[11px] text-muted-foreground">{h.screen}</div>
                       </Td>
-                      <Td className="text-right font-mono font-semibold">{h.wants}</Td>
+                      <Td className="tnum pr-5 text-right font-mono font-semibold">{h.wants}</Td>
                       <Td>
                         {h.supported ? (
                           <Badge variant="success">{tEnum("port", "released")}</Badge>
@@ -235,8 +235,8 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                               className="w-36 font-mono"
                             />
                             <Button
-                              size="sm"
                               variant="outline"
+                              className="shrink-0"
                               disabled={portMut.isPending}
                               onClick={() =>
                                 portMut.mutate({
@@ -262,22 +262,22 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
         </TabsContent>
 
         {session.abilities.links && (
-          <TabsContent value="links" className="flex flex-col gap-3">
+          <TabsContent value="links" className="flex flex-col gap-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={linkQ}
                   onChange={(e) => setLinkQ(e.target.value)}
                   placeholder={t("handhelds.links.filterPlaceholder")}
-                  className="w-60"
+                  className="w-full sm:w-64"
                 />
-                <NativeSelect value={linkStatus} onChange={(e) => setLinkStatus(e.target.value)} className="w-40">
+                <NativeSelect value={linkStatus} onChange={(e) => setLinkStatus(e.target.value)} className="w-full sm:w-44">
                   <option value="all">{t("handhelds.links.all")}</option>
                   <option value="active">{t("handhelds.links.active")}</option>
                   <option value="held">{t("handhelds.links.held")}</option>
                 </NativeSelect>
               </div>
-              <Button size="sm" onClick={() => setAssignOpen(true)}>
+              <Button variant="default" className="shrink-0" onClick={() => setAssignOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
                 {t("handhelds.links.assignBtn")}
               </Button>

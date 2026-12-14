@@ -251,4 +251,69 @@ test.describe("Gizlet Dashboard E2E", () => {
     await expect(page.getByRole("heading", { name: "Gizlets & Store Featured" })).toBeVisible();
     await expect(page.locator("html")).toHaveAttribute("lang", "en");
   });
+
+  test("responsive layout, sticky sidebar, dark mode variants, and embedded tables have zero overflow or border bugs", async ({
+    page,
+    request,
+  }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_layout_admin", name: "Layout Admin", email: "layout@e2e.test", handle: "layout", roles: ["admin"] },
+    });
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    // Desktop (1360x900): sticky sidebar, colored borders preserved, no double table border or last-row border
+    await page.setViewportSize({ width: 1360, height: 900 });
+    await page.goto("/overview?lang=zh-CN");
+    await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
+
+    const desktopMetrics = await page.evaluate(() => {
+      const aside = document.querySelector("aside");
+      const badge = document.querySelector('[class*="border-emerald-200"]');
+      const cardTable = document.querySelector("div.rounded-lg.border table");
+      const lastTd = cardTable?.querySelector("tbody tr:last-child td");
+      return {
+        horizOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        asidePosition: aside ? getComputedStyle(aside).position : null,
+        badgeBorder: badge ? getComputedStyle(badge).borderTopColor : null,
+        rootBorder: getComputedStyle(document.documentElement).getPropertyValue("--border").trim(),
+        cardTableWrapperBorder: cardTable?.parentElement ? getComputedStyle(cardTable.parentElement).borderTopWidth : null,
+        lastTdBorderBottom: lastTd ? getComputedStyle(lastTd).borderBottomWidth : null,
+      };
+    });
+    expect(desktopMetrics.horizOverflow).toBe(false);
+    expect(desktopMetrics.asidePosition).toBe("sticky");
+    expect(desktopMetrics.badgeBorder).not.toBe("rgb(228, 228, 231)");
+    expect(desktopMetrics.cardTableWrapperBorder).toBe("0px");
+    expect(desktopMetrics.lastTdBorderBottom).toBe("0px");
+
+    // Dark mode toggle activates Tailwind dark:* utilities (not stuck on light bg-emerald-50)
+    const lightBadgeBg = await page.locator('[class*="bg-emerald-50"]').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    await page.getByRole("button", { name: /切换深浅主题|Toggle theme/i }).click();
+    const darkBadgeBg = await page.locator('[class*="bg-emerald-50"]').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(darkBadgeBg).not.toBe(lightBadgeBg);
+
+    // Tablet (768px) & Mobile (390px): zero horizontal overflow, language switcher stays single-line, drawer opens
+    for (const width of [768, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(150);
+      const narrow = await page.evaluate(() => {
+        const zhBtn = Array.from(document.querySelectorAll("header button")).find((b) => b.textContent?.trim() === "中文");
+        return {
+          horizOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          zhBtnHeight: zhBtn ? Math.round(zhBtn.getBoundingClientRect().height) : 0,
+        };
+      });
+      expect(narrow.horizOverflow).toBe(false);
+      expect(narrow.zhBtnHeight).toBeLessThanOrEqual(30);
+    }
+
+    // Mobile drawer opens and navigates to Gizlets
+    await page.getByRole("button", { name: /折叠|Toggle sidebar/i }).click();
+    await expect(page.getByRole("button", { name: "应用与商店精选", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "应用与商店精选", exact: true }).click();
+    await expect(page).toHaveURL(/\/gizlets/);
+  });
 });

@@ -205,10 +205,10 @@ export function UsersPage() {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="text-lg font-bold tracking-tight">{t("users.title")}</h1>
-        <p className="text-xs text-muted-foreground">
+    <div className="flex flex-col gap-5">
+      <div className="space-y-1">
+        <h1 className="text-lg font-bold leading-snug tracking-tight">{t("users.title")}</h1>
+        <p className="text-xs leading-relaxed text-muted-foreground">
           {t("users.subtitlePrefix")}
           <code>editor</code>
           {t("users.subtitleMid1")}
@@ -231,7 +231,7 @@ export function UsersPage() {
           {staffData && staffData.members.length > 0 && (
             <Card>
               <CardHeader>
-                <div>
+                <div className="min-w-0">
                   <CardTitle>{t("users.roster.title")}</CardTitle>
                   <CardDescription>{t("users.roster.desc")}</CardDescription>
                 </div>
@@ -240,11 +240,11 @@ export function UsersPage() {
                 {staffData.members.map((m) => (
                   <div
                     key={m.user_id}
-                    className="flex items-center gap-2 rounded-md border border-border bg-sidebar px-2.5 py-1.5 text-xs"
+                    className="flex max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-sidebar px-3 py-1.5 text-xs"
                   >
                     <span className="font-semibold">{m.name}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">{m.email}</span>
-                    <div className="flex gap-1">
+                    <span className="break-all font-mono text-[11px] text-muted-foreground">{m.email}</span>
+                    <div className="flex flex-wrap gap-1">
                       {m.roles.map((r) => (
                         <Badge key={r} variant={r === "admin" ? "destructive" : r === "curator" ? "warning" : "info"}>
                           {tEnum("role", r)}
@@ -262,7 +262,7 @@ export function UsersPage() {
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder={t("users.searchPlaceholder")}
-              className="w-80"
+              className="w-full sm:w-80"
             />
           </div>
 
@@ -325,8 +325,8 @@ export function UsersPage() {
                             className="w-16 font-mono"
                           />
                           <Button
-                            size="sm"
                             variant="outline"
+                            className="shrink-0"
                             disabled={minLenMut.isPending}
                             onClick={() =>
                               minLenMut.mutate({ userId: u.id, minLength: Number.parseInt(minLenVal, 10) || 6 })
@@ -391,12 +391,12 @@ export function UsersPage() {
                 </Badge>
               ))}
             </div>
-            <div className="flex items-center gap-2">
-              <Button size="sm" variant="outline" disabled={maintainMut.isPending} onClick={() => maintainMut.mutate()}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" disabled={maintainMut.isPending} onClick={() => maintainMut.mutate()}>
                 <Play className="h-3.5 w-3.5" />
                 {t("users.fame.runMaintain")}
               </Button>
-              <Button size="sm" onClick={openScheduleModal}>
+              <Button variant="default" onClick={openScheduleModal}>
                 <CalendarPlus className="h-3.5 w-3.5" />
                 {t("users.fame.scheduleNext")}
               </Button>
@@ -444,8 +444,8 @@ export function UsersPage() {
           </Table>
 
           <Card>
-            <CardHeader className="flex-wrap">
-              <div>
+            <CardHeader>
+              <div className="min-w-0">
                 <CardTitle>{t("users.fame.recentTitle")}</CardTitle>
                 <CardDescription>{t("users.fame.recentDesc")}</CardDescription>
               </div>
@@ -453,11 +453,11 @@ export function UsersPage() {
                 value={eventRepo}
                 onChange={(e) => setEventRepo(e.target.value)}
                 placeholder={t("users.fame.filterRepo")}
-                className="w-52"
+                className="w-full sm:w-56"
               />
             </CardHeader>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
+            <CardContent className="p-0">
+              <Table embedded>
                 <thead>
                   <tr>
                     <Th>{t("common.time")}</Th>
@@ -478,22 +478,24 @@ export function UsersPage() {
                   ) : (
                     (eventsData?.events ?? []).map((e) => (
                       <tr key={e.id} className="hover:bg-muted/40">
-                        <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(e.at, locale)}</Td>
+                        <Td className="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+                          {formatRelative(e.at, locale)}
+                        </Td>
                         <Td>{e.user_handle ? `@${e.user_handle}` : e.user_name ?? e.user_id ?? "—"}</Td>
                         <Td className="font-mono">{e.repo}</Td>
                         <Td className="font-mono">{e.action}</Td>
                         <Td>
                           <Badge variant={e.outcome === "awarded" ? "success" : "default"}>{e.outcome}</Badge>
                         </Td>
-                        <Td className="text-right font-mono">
+                        <Td className="tnum whitespace-nowrap text-right font-mono">
                           +{e.user_points} / +{e.gizlet_points}
                         </Td>
                       </tr>
                     ))
                   )}
                 </tbody>
-              </table>
-            </div>
+              </Table>
+            </CardContent>
           </Card>
         </TabsContent>
       </Tabs>
@@ -503,7 +505,7 @@ export function UsersPage() {
           <DialogTitle>{t("users.dialog.title")}</DialogTitle>
           <DialogDescription>{t("users.dialog.desc")}</DialogDescription>
           <div className="mt-4 flex flex-col gap-3">
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
                 <label className="text-[11px] font-medium text-muted-foreground">{t("users.dialog.seasonNum")}</label>
                 <Input value={seasonNum} onChange={(e) => setSeasonNum(e.target.value)} type="number" min={1} />

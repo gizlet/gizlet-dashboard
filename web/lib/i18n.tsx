@@ -1224,17 +1224,17 @@ export function LanguageSwitcher({ className }: { className?: string }) {
       role="group"
       aria-label={t("common.switchLanguage")}
       className={cn(
-        "inline-flex h-7 items-center rounded-md border border-border bg-muted p-0.5 text-[11px] font-medium",
+        "inline-flex h-8 shrink-0 items-center whitespace-nowrap rounded-md border border-border bg-muted p-0.5 text-[11px] font-medium",
         className,
       )}
     >
-      <Languages className="mx-1 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+      <Languages className="mx-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
       <button
         type="button"
         aria-pressed={locale === "zh-CN"}
         onClick={() => setLocale("zh-CN")}
         className={cn(
-          "cursor-pointer rounded-sm px-1.5 py-0.5 transition-colors",
+          "inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded-sm px-2 leading-none transition-colors",
           locale === "zh-CN"
             ? "bg-background font-semibold text-foreground shadow-xs"
             : "text-muted-foreground hover:text-foreground",
@@ -1247,7 +1247,7 @@ export function LanguageSwitcher({ className }: { className?: string }) {
         aria-pressed={locale === "en"}
         onClick={() => setLocale("en")}
         className={cn(
-          "cursor-pointer rounded-sm px-1.5 py-0.5 transition-colors",
+          "inline-flex h-full cursor-pointer items-center whitespace-nowrap rounded-sm px-2 leading-none transition-colors",
           locale === "en"
             ? "bg-background font-semibold text-foreground shadow-xs"
             : "text-muted-foreground hover:text-foreground",
