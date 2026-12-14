@@ -18,6 +18,7 @@ import {
   Users,
 } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import { type I18nKey, LanguageSwitcher, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,47 +27,52 @@ import { useToast } from "@/components/ui/toast";
 
 interface NavItem {
   to: string;
-  label: string;
+  labelKey: I18nKey;
+  keywords: string;
   icon: React.ComponentType<{ className?: string }>;
   visible: (s: SessionInfo) => boolean;
 }
 
-const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
+const NAV_GROUPS: { labelKey: I18nKey; items: NavItem[] }[] = [
   {
-    label: "Overview",
-    items: [{ to: "/overview", label: "Overview", icon: LayoutDashboard, visible: () => true }],
-  },
-  {
-    label: "Content & Store",
+    labelKey: "nav.group.overview",
     items: [
-      { to: "/gizlets", label: "Gizlets & Featured", icon: Package, visible: (s) => s.abilities.gizlets },
-      { to: "/releases", label: "Releases & Scans", icon: ShieldCheck, visible: (s) => s.abilities.releases_read },
-      { to: "/blog", label: "Blog CMS", icon: FileText, visible: (s) => s.abilities.blog },
+      { to: "/overview", labelKey: "nav.overview", keywords: "overview dashboard 总览", icon: LayoutDashboard, visible: () => true },
     ],
   },
   {
-    label: "Trust & Community",
-    items: [{ to: "/moderation", label: "DMCA & Comments", icon: ShieldAlert, visible: (s) => s.abilities.moderation }],
+    labelKey: "nav.group.content",
+    items: [
+      { to: "/gizlets", labelKey: "nav.gizlets", keywords: "gizlets featured store 应用 精选", icon: Package, visible: (s) => s.abilities.gizlets },
+      { to: "/releases", labelKey: "nav.releases", keywords: "releases scans mirror 发布 扫描", icon: ShieldCheck, visible: (s) => s.abilities.releases_read },
+      { to: "/blog", labelKey: "nav.blog", keywords: "blog cms posts 博客 文章", icon: FileText, visible: (s) => s.abilities.blog },
+    ],
   },
   {
-    label: "Platform & Ops",
+    labelKey: "nav.group.trust",
     items: [
-      { to: "/handhelds", label: "Handhelds & Links", icon: Gamepad2, visible: (s) => s.abilities.handhelds },
-      { to: "/users", label: "Users, Staff & Fame", icon: Users, visible: (s) => s.abilities.users },
-      { to: "/ops", label: "Health & Audit Log", icon: Activity, visible: () => true },
+      { to: "/moderation", labelKey: "nav.moderation", keywords: "dmca comments moderation 审核 评论", icon: ShieldAlert, visible: (s) => s.abilities.moderation },
+    ],
+  },
+  {
+    labelKey: "nav.group.platform",
+    items: [
+      { to: "/handhelds", labelKey: "nav.handhelds", keywords: "handhelds ports links 掌机 短链", icon: Gamepad2, visible: (s) => s.abilities.handhelds },
+      { to: "/users", labelKey: "nav.users", keywords: "users staff fame roles 用户 角色 声望", icon: Users, visible: (s) => s.abilities.users },
+      { to: "/ops", labelKey: "nav.ops", keywords: "ops health audit log 健康 审计 日志", icon: Activity, visible: () => true },
     ],
   },
 ];
 
-const ROUTE_TITLES: Record<string, string> = {
-  "/overview": "Overview",
-  "/gizlets": "Gizlets & Featured",
-  "/releases": "Releases & Scans",
-  "/blog": "Blog CMS",
-  "/moderation": "DMCA & Comments",
-  "/handhelds": "Handhelds & Links",
-  "/users": "Users, Staff & Fame",
-  "/ops": "Health & Audit Log",
+const ROUTE_TITLE_KEYS: Record<string, I18nKey> = {
+  "/overview": "nav.overview",
+  "/gizlets": "nav.gizlets",
+  "/releases": "nav.releases",
+  "/blog": "nav.blog",
+  "/moderation": "nav.moderation",
+  "/handhelds": "nav.handhelds",
+  "/users": "nav.users",
+  "/ops": "nav.ops",
 };
 
 interface LayoutProps {
@@ -84,6 +90,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
   const location = useLocation();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const { locale, t, tEnum } = useI18n();
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -113,18 +120,21 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
   });
 
   const visibleItems = NAV_GROUPS.flatMap((g) => g.items.filter((i) => i.visible(session)));
-  const currentTitle = ROUTE_TITLES[location.pathname] ?? "Gizlet Console";
+  const currentTitleKey = ROUTE_TITLE_KEYS[location.pathname];
+  const currentTitle = currentTitleKey ? t(currentTitleKey) : t("app.name");
 
-  const filteredNav = visibleItems.filter(
-    (item) => !cmdQuery.trim() || `${item.label} ${item.to}`.toLowerCase().includes(cmdQuery.trim().toLowerCase()),
-  );
+  const filteredNav = visibleItems.filter((item) => {
+    const q = cmdQuery.trim().toLowerCase();
+    if (!q) return true;
+    return `${t(item.labelKey)} ${item.keywords} ${item.to}`.toLowerCase().includes(q);
+  });
 
   const handleSignOut = async () => {
     try {
       await apiFetch("/api/v1/auth/sign-out", { method: "POST" });
       onSignedOut();
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Sign out failed", "error");
+      toast(err instanceof Error ? err.message : t("layout.signOutFailed"), "error");
     }
   };
 
@@ -134,6 +144,8 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
     .join("")
     .slice(0, 2)
     .toUpperCase();
+
+  const siteLink = locale === "zh-CN" ? `${session.site_origin}/?lang=zh-CN` : session.site_origin;
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -150,7 +162,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
           </div>
           {!collapsed && (
             <div className="min-w-0">
-              <div className="truncate text-[13px] font-semibold leading-tight text-foreground">Gizlet Console</div>
+              <div className="truncate text-[13px] font-semibold leading-tight text-foreground">{t("app.name")}</div>
               <div className="truncate font-mono text-[10.5px] text-muted-foreground">dashboard.gizlet.io</div>
             </div>
           )}
@@ -167,11 +179,11 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               "flex h-8 w-full cursor-pointer items-center justify-between rounded-md border border-border bg-background px-2 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground",
               collapsed && "justify-center px-0",
             )}
-            title="Quick jump (⌘K)"
+            title={t("layout.quickJumpTitle")}
           >
             <span className="flex items-center gap-1.5">
               <Search className="h-3.5 w-3.5 shrink-0" />
-              {!collapsed && <span>Quick jump…</span>}
+              {!collapsed && <span>{t("layout.quickJump")}</span>}
             </span>
             {!collapsed && (
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">⌘K</kbd>
@@ -179,25 +191,27 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
           </button>
         </div>
 
-        <nav className="flex flex-1 flex-col gap-3 overflow-y-auto px-2 py-3" aria-label="Dashboard navigation">
+        <nav className="flex flex-1 flex-col gap-3 overflow-y-auto px-2 py-3" aria-label={t("nav.aria")}>
           {NAV_GROUPS.map((group) => {
             const items = group.items.filter((i) => i.visible(session));
             if (!items.length) return null;
+            const groupLabel = t(group.labelKey);
             return (
-              <div key={group.label}>
+              <div key={group.labelKey}>
                 {!collapsed && (
-                  <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">{group.label}</div>
+                  <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">{groupLabel}</div>
                 )}
                 <div className="flex flex-col gap-0.5">
                   {items.map((item) => {
                     const active = location.pathname === item.to;
                     const Icon = item.icon;
+                    const label = t(item.labelKey);
                     return (
                       <button
                         key={item.to}
                         type="button"
                         onClick={() => navigate(item.to)}
-                        title={collapsed ? item.label : undefined}
+                        title={collapsed ? label : undefined}
                         className={cn(
                           "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[12.5px] font-medium transition-colors",
                           active
@@ -207,7 +221,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
                         )}
                       >
                         <Icon className="h-4 w-4 shrink-0" />
-                        {!collapsed && <span className="truncate">{item.label}</span>}
+                        {!collapsed && <span className="truncate">{label}</span>}
                       </button>
                     );
                   })}
@@ -225,10 +239,10 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <span className="truncate text-xs font-semibold text-foreground">
-                  {session.user?.name ?? "Operator"}
+                  {session.user?.name ?? t("common.operator")}
                 </span>
                 <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                  {session.roles[0] ?? "staff"}
+                  {tEnum("role", session.roles[0] ?? "staff")}
                 </Badge>
               </div>
               <div className="truncate font-mono text-[10.5px] text-muted-foreground">
@@ -237,7 +251,13 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
             </div>
           )}
           {!collapsed && (
-            <Button variant="ghost" size="icon" onClick={handleSignOut} title="Sign out" aria-label="Sign out">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleSignOut}
+              title={t("layout.signOut")}
+              aria-label={t("layout.signOut")}
+            >
               <LogOut className="h-3.5 w-3.5" />
             </Button>
           )}
@@ -252,14 +272,14 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               variant="ghost"
               size="icon"
               onClick={() => setCollapsed((c) => !c)}
-              title="Toggle sidebar"
-              aria-label="Toggle sidebar"
+              title={t("layout.toggleSidebar")}
+              aria-label={t("layout.toggleSidebar")}
             >
               <PanelLeft className="h-4 w-4" />
             </Button>
             <div className="h-4 w-px bg-border" />
             <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span>Gizlet</span>
+              <span>{t("app.brandShort")}</span>
               <span>/</span>
               <span className="font-semibold text-foreground">{currentTitle}</span>
             </div>
@@ -271,16 +291,23 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
                 key={p.host}
                 variant={p.uptime_pct === null ? "default" : p.uptime_pct >= 99 ? "success" : "warning"}
                 dot
-                className="hidden sm:inline-flex font-mono"
+                className="hidden md:inline-flex font-mono"
               >
                 {p.host} {p.uptime_pct !== null ? `${p.uptime_pct}%` : "—"}
               </Badge>
             ))}
-            <Button variant="ghost" size="icon" onClick={onToggleDark} aria-label="Toggle theme" title="Toggle theme">
+            <LanguageSwitcher />
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={onToggleDark}
+              aria-label={t("layout.toggleTheme")}
+              title={t("layout.toggleTheme")}
+            >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
             <a
-              href={session.site_origin}
+              href={siteLink}
               target="_blank"
               rel="noreferrer"
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-xs hover:bg-accent"
@@ -297,14 +324,14 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
       {/* Command Palette (⌘K) */}
       <Dialog open={cmdOpen} onOpenChange={setCmdOpen}>
         <DialogContent className="p-0 overflow-hidden">
-          <DialogTitle className="sr-only">Quick Command</DialogTitle>
+          <DialogTitle className="sr-only">{t("layout.cmdTitle")}</DialogTitle>
           <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
             <Search className="h-4 w-4 text-muted-foreground" />
             <input
               autoFocus
               value={cmdQuery}
               onChange={(e) => setCmdQuery(e.target.value)}
-              placeholder="Jump to workspace or search Gizlets…"
+              placeholder={t("layout.cmdPlaceholder")}
               className="flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
             />
           </div>
@@ -321,14 +348,16 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               >
                 <span className="flex items-center gap-2">
                   <item.icon className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>Go to {item.label}</span>
+                  <span>{t("layout.cmdGoTo", { label: t(item.labelKey) })}</span>
                 </span>
                 <span className="font-mono text-[11px] text-muted-foreground">{item.to}</span>
               </button>
             ))}
             {session.abilities.gizlets && (gizletSearch?.gizlets ?? []).length > 0 && (
               <>
-                <div className="px-2.5 pb-1 pt-2 text-[10.5px] font-medium text-muted-foreground">Gizlets</div>
+                <div className="px-2.5 pb-1 pt-2 text-[10.5px] font-medium text-muted-foreground">
+                  {t("layout.cmdGizlets")}
+                </div>
                 {(gizletSearch?.gizlets ?? []).map((g) => (
                   <button
                     key={g.repo}
@@ -346,7 +375,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               </>
             )}
             {filteredNav.length === 0 && (gizletSearch?.gizlets ?? []).length === 0 && (
-              <div className="py-6 text-center text-xs text-muted-foreground">No matching command or gizlet.</div>
+              <div className="py-6 text-center text-xs text-muted-foreground">{t("layout.cmdEmpty")}</div>
             )}
           </div>
         </DialogContent>

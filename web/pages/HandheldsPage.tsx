@@ -2,6 +2,7 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,7 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
 
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { locale, t, tEnum } = useI18n();
 
   const handheldQs = React.useMemo(() => {
     const p = new URLSearchParams();
@@ -97,10 +99,10 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
         body: { progress, estimated_release_date },
       }),
     onSuccess: (_res, vars) => {
-      toast(`Updated port status for ${vars.id}`);
+      toast(t("handhelds.toast.portUpdated", { id: vars.id }));
       void qc.invalidateQueries({ queryKey: ["handhelds"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update port", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("handhelds.toast.portFailed"), "error"),
   });
 
   const assignLinkMut = useMutation({
@@ -110,39 +112,37 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
         body: { repo: assignRepo.trim() },
       }),
     onSuccess: (res) => {
-      toast(`Assigned ${res.url} → ${res.repo}`);
+      toast(t("handhelds.toast.linkAssigned", { url: res.url, repo: res.repo }));
       setAssignOpen(false);
       setAssignId("");
       setAssignRepo("");
       void qc.invalidateQueries({ queryKey: ["links"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to assign link", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("handhelds.toast.linkAssignFailed"), "error"),
   });
 
   const deleteLinkMut = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/links/${encodeURIComponent(id)}`, { method: "DELETE" }),
     onSuccess: (_res, id) => {
-      toast(`Reclaimed short link ${id}`);
+      toast(t("handhelds.toast.linkReclaimed", { id }));
       void qc.invalidateQueries({ queryKey: ["links"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to reclaim link", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("handhelds.toast.linkReclaimFailed"), "error"),
   });
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-bold tracking-tight">Handhelds & Short Links</h1>
-          <p className="text-xs text-muted-foreground">
-            Manage Gizlet OS handheld porting roadmap (merged with live catalog) and short link reservations.
-          </p>
+          <h1 className="text-lg font-bold tracking-tight">{t("handhelds.title")}</h1>
+          <p className="text-xs text-muted-foreground">{t("handhelds.subtitle")}</p>
         </div>
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as "ports" | "links")} className="flex flex-col gap-4">
         <TabsList className="w-fit">
-          <TabsTrigger value="ports">Handheld Ports ({handheldsData?.total ?? "…"})</TabsTrigger>
-          {session.abilities.links && <TabsTrigger value="links">Short Links</TabsTrigger>}
+          <TabsTrigger value="ports">{t("handhelds.tab.ports", { n: handheldsData?.total ?? "…" })}</TabsTrigger>
+          {session.abilities.links && <TabsTrigger value="links">{t("handhelds.tab.links")}</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="ports" className="flex flex-col gap-3">
@@ -150,40 +150,40 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Filter by handheld name, maker, SoC…"
+              placeholder={t("handhelds.filterPlaceholder")}
               className="w-64"
             />
             <NativeSelect value={status} onChange={(e) => setStatus(e.target.value)} className="w-40">
-              <option value="">All statuses</option>
-              <option value="developing">Developing</option>
-              <option value="voting">Voting</option>
-              <option value="released">Released</option>
-              <option value="unpicked">Unpicked</option>
+              <option value="">{t("handhelds.allStatuses")}</option>
+              <option value="developing">{tEnum("port", "developing")}</option>
+              <option value="voting">{tEnum("port", "voting")}</option>
+              <option value="released">{tEnum("port", "released")}</option>
+              <option value="unpicked">{tEnum("port", "unpicked")}</option>
             </NativeSelect>
           </div>
 
           <Table>
             <thead>
               <tr>
-                <Th>Handheld</Th>
-                <Th>Maker</Th>
-                <Th>Hardware</Th>
-                <Th className="text-right">Wants</Th>
-                <Th>Port Status</Th>
-                <Th>Estimated Release</Th>
+                <Th>{t("handhelds.col.handheld")}</Th>
+                <Th>{t("handhelds.col.maker")}</Th>
+                <Th>{t("handhelds.col.hardware")}</Th>
+                <Th className="text-right">{t("handhelds.col.wants")}</Th>
+                <Th>{t("handhelds.col.portStatus")}</Th>
+                <Th>{t("handhelds.col.eta")}</Th>
               </tr>
             </thead>
             <tbody>
               {loadingHandhelds ? (
                 <tr>
                   <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    Loading handheld catalog…
+                    {t("handhelds.loading")}
                   </Td>
                 </tr>
               ) : (handheldsData?.handhelds ?? []).length === 0 ? (
                 <tr>
                   <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    No handhelds match the current filter.
+                    {t("handhelds.empty")}
                   </Td>
                 </tr>
               ) : (
@@ -203,11 +203,11 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                       <Td className="text-right font-mono font-semibold">{h.wants}</Td>
                       <Td>
                         {h.supported ? (
-                          <Badge variant="success">released</Badge>
+                          <Badge variant="success">{tEnum("port", "released")}</Badge>
                         ) : (
                           <NativeSelect
                             value={h.progress}
-                            aria-label={`Port progress for ${h.id}`}
+                            aria-label={t("handhelds.portAria", { id: h.id })}
                             disabled={portMut.isPending}
                             onChange={(e) => {
                               const nextProgress = e.target.value;
@@ -219,9 +219,9 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                             }}
                             className="w-36"
                           >
-                            <option value="developing">developing</option>
-                            <option value="voting">voting</option>
-                            <option value="unpicked">unpicked</option>
+                            <option value="developing">{tEnum("port", "developing")}</option>
+                            <option value="voting">{tEnum("port", "voting")}</option>
+                            <option value="unpicked">{tEnum("port", "unpicked")}</option>
                           </NativeSelect>
                         )}
                       </Td>
@@ -246,7 +246,7 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                                 })
                               }
                             >
-                              Save
+                              {t("common.save")}
                             </Button>
                           </div>
                         ) : (
@@ -268,42 +268,42 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                 <Input
                   value={linkQ}
                   onChange={(e) => setLinkQ(e.target.value)}
-                  placeholder="Filter by link id or repo…"
+                  placeholder={t("handhelds.links.filterPlaceholder")}
                   className="w-60"
                 />
-                <NativeSelect value={linkStatus} onChange={(e) => setLinkStatus(e.target.value)} className="w-36">
-                  <option value="all">Active & Held</option>
-                  <option value="active">Active</option>
-                  <option value="held">Held (grace)</option>
+                <NativeSelect value={linkStatus} onChange={(e) => setLinkStatus(e.target.value)} className="w-40">
+                  <option value="all">{t("handhelds.links.all")}</option>
+                  <option value="active">{t("handhelds.links.active")}</option>
+                  <option value="held">{t("handhelds.links.held")}</option>
                 </NativeSelect>
               </div>
               <Button size="sm" onClick={() => setAssignOpen(true)}>
                 <Plus className="h-3.5 w-3.5" />
-                Assign / Force-Move Link
+                {t("handhelds.links.assignBtn")}
               </Button>
             </div>
 
             <Table>
               <thead>
                 <tr>
-                  <Th>Short Link</Th>
-                  <Th>Target Gizlet</Th>
-                  <Th>Status</Th>
-                  <Th>Expires / Created</Th>
-                  <Th className="text-right">Action</Th>
+                  <Th>{t("handhelds.links.col.link")}</Th>
+                  <Th>{t("handhelds.links.col.target")}</Th>
+                  <Th>{t("common.status")}</Th>
+                  <Th>{t("handhelds.links.col.expiresCreated")}</Th>
+                  <Th className="text-right">{t("common.action")}</Th>
                 </tr>
               </thead>
               <tbody>
                 {loadingLinks ? (
                   <tr>
                     <Td colSpan={5} className="py-8 text-center text-muted-foreground">
-                      Loading short links…
+                      {t("handhelds.links.loading")}
                     </Td>
                   </tr>
                 ) : (linksData?.links ?? []).length === 0 ? (
                   <tr>
                     <Td colSpan={5} className="py-8 text-center text-muted-foreground">
-                      No short links found.
+                      {t("handhelds.links.empty")}
                     </Td>
                   </tr>
                 ) : (
@@ -322,10 +322,12 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                       </Td>
                       <Td className="font-mono">{l.repo}</Td>
                       <Td>
-                        <Badge variant={l.status === "active" ? "success" : "warning"}>{l.status}</Badge>
+                        <Badge variant={l.status === "active" ? "success" : "warning"}>{tEnum("linkStatus", l.status)}</Badge>
                       </Td>
                       <Td className="font-mono text-[11px] text-muted-foreground">
-                        {l.expires_at ? `expires ${formatDateTime(l.expires_at)}` : `created ${formatRelative(l.created_at)}`}
+                        {l.expires_at
+                          ? t("handhelds.links.expires", { time: formatDateTime(l.expires_at) })
+                          : t("handhelds.links.created", { time: formatRelative(l.created_at, locale) })}
                       </Td>
                       <Td className="text-right">
                         <Button
@@ -335,7 +337,7 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
                           onClick={() => deleteLinkMut.mutate(l.id)}
                         >
                           <Trash2 className="h-3 w-3" />
-                          Reclaim
+                          {t("handhelds.links.reclaim")}
                         </Button>
                       </Td>
                     </tr>
@@ -349,17 +351,15 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
 
       <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
         <DialogContent>
-          <DialogTitle>Assign or Force-Move Short Link</DialogTitle>
-          <DialogDescription>
-            Bypass length restrictions or reassign an existing short link to any indexed Gizlet.
-          </DialogDescription>
+          <DialogTitle>{t("handhelds.dialog.title")}</DialogTitle>
+          <DialogDescription>{t("handhelds.dialog.desc")}</DialogDescription>
           <div className="mt-4 flex flex-col gap-3">
             <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Short Link ID</label>
+              <label className="text-[11px] font-medium text-muted-foreground">{t("handhelds.dialog.linkId")}</label>
               <Input value={assignId} onChange={(e) => setAssignId(e.target.value)} placeholder="os" className="font-mono" />
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Target Gizlet Repo</label>
+              <label className="text-[11px] font-medium text-muted-foreground">{t("handhelds.dialog.targetRepo")}</label>
               <Input
                 value={assignRepo}
                 onChange={(e) => setAssignRepo(e.target.value)}
@@ -369,13 +369,13 @@ export function HandheldsPage({ session }: { session: SessionInfo }) {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setAssignOpen(false)}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button
                 disabled={!assignId.trim() || !assignRepo.trim() || assignLinkMut.isPending}
                 onClick={() => assignLinkMut.mutate()}
               >
-                Assign Link
+                {t("handhelds.dialog.submit")}
               </Button>
             </div>
           </div>

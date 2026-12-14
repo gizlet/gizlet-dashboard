@@ -2,6 +2,7 @@ import * as React from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, apiFetch, type SessionInfo } from "@/lib/api";
+import { I18nProvider, useI18n } from "@/lib/i18n";
 import { Layout } from "@/components/Layout";
 import { ToastProvider } from "@/components/ui/toast";
 import { AuthGuard } from "@/pages/AuthGuard";
@@ -30,6 +31,7 @@ const queryClient = new QueryClient({
 
 function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: () => void }) {
   const qc = useQueryClient();
+  const { t } = useI18n();
   const {
     data: session,
     error,
@@ -43,7 +45,7 @@ function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: (
   if (isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
-        Loading Gizlet Console…
+        {t("app.loading")}
       </div>
     );
   }
@@ -113,12 +115,14 @@ export function App() {
   }, [dark]);
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <ToastProvider>
-        <BrowserRouter>
-          <DashboardShell dark={dark} onToggleDark={() => setDark((d) => !d)} />
-        </BrowserRouter>
-      </ToastProvider>
-    </QueryClientProvider>
+    <I18nProvider>
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <BrowserRouter>
+            <DashboardShell dark={dark} onToggleDark={() => setDark((d) => !d)} />
+          </BrowserRouter>
+        </ToastProvider>
+      </QueryClientProvider>
+    </I18nProvider>
   );
 }

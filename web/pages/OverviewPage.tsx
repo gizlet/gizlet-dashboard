@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,6 +56,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { locale, t, tEnum } = useI18n();
 
   const { data, isLoading } = useQuery({
     queryKey: ["overview", range],
@@ -68,23 +70,30 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
         body: { visibility: "listed", reason: "Approved from Overview queue" },
       }),
     onSuccess: (_res, repo) => {
-      toast(`Approved ${repo} as listed`);
+      toast(t("overview.toast.approved", { repo }));
       void qc.invalidateQueries({ queryKey: ["overview"] });
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to approve", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("overview.toast.approveFailed"), "error"),
   });
 
   const editorOnly = !session.abilities.gizlets && session.abilities.blog;
+  const rangeLabel = t(`overview.range.${range}`);
 
   return (
     <div className="flex flex-col gap-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold tracking-tight">Overview</h1>
+          <h1 className="text-lg font-bold tracking-tight">{t("overview.title")}</h1>
           <p className="text-xs text-muted-foreground">
-            Live metrics across D1 <code>gizlet</code>, Neon Postgres, and <code>STATUS_DB</code> (role:{" "}
-            <code>{session.roles.join(", ")}</code>)
+            {t("overview.subtitlePrefix")}
+            <code>gizlet</code>
+            {t("overview.subtitleMid1")}
+            <code>STATUS_DB</code>
+            {t("overview.subtitleMid2")}
+            <code>{session.roles.map((r) => tEnum("role", r)).join(", ")}</code>
+            {t("overview.subtitleSuffix")}
           </p>
         </div>
         <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
@@ -97,7 +106,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                 range === r ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              {r}
+              {t(`overview.range.${r}`)}
             </button>
           ))}
         </div>
@@ -110,25 +119,29 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
             <Card>
               <CardContent className="p-4">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Indexed Gizlets</span>
-                  <Badge variant="success">{data.gizlets.listed} listed</Badge>
+                  <span>{t("overview.kpi.indexedGizlets")}</span>
+                  <Badge variant="success">{t("overview.kpi.listed", { n: data.gizlets.listed })}</Badge>
                 </div>
                 <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.gizlets.total.toLocaleString()}</div>
                 <div className="mt-1 text-[11px] text-muted-foreground">
-                  {data.gizlets.published} published · {data.gizlets.runtimes} runtimes · {data.gizlets.blocked} blocked
+                  {t("overview.kpi.gizletsSub", {
+                    published: data.gizlets.published,
+                    runtimes: data.gizlets.runtimes,
+                    blocked: data.gizlets.blocked,
+                  })}
                 </div>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="p-4">
                 <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Awaiting Review</span>
+                  <span>{t("overview.kpi.awaitingReview")}</span>
                   <Badge variant={data.gizlets.awaiting_review ? "warning" : "success"}>
-                    {data.gizlets.awaiting_review} queue
+                    {t("overview.kpi.queue", { n: data.gizlets.awaiting_review })}
                   </Badge>
                 </div>
                 <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.gizlets.awaiting_review}</div>
-                <div className="mt-1 text-[11px] text-muted-foreground">ready release · unlocked visibility</div>
+                <div className="mt-1 text-[11px] text-muted-foreground">{t("overview.kpi.awaitingSub")}</div>
               </CardContent>
             </Card>
           </>
@@ -137,12 +150,12 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
           <Card>
             <CardContent className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Registered Accounts</span>
-                <Badge variant="info">{data.accounts.active_devices} active dev</Badge>
+                <span>{t("overview.kpi.registeredAccounts")}</span>
+                <Badge variant="info">{t("overview.kpi.activeDev", { n: data.accounts.active_devices })}</Badge>
               </div>
               <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.accounts.users.toLocaleString()}</div>
               <div className="mt-1 text-[11px] text-muted-foreground">
-                {data.accounts.cloud_profiles} cloud save profiles
+                {t("overview.kpi.cloudProfiles", { n: data.accounts.cloud_profiles })}
               </div>
             </CardContent>
           </Card>
@@ -151,12 +164,12 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
           <Card>
             <CardContent className="p-4">
               <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Blog Posts</span>
-                <Badge variant="violet">{data.blog.published} live</Badge>
+                <span>{t("overview.kpi.blogPosts")}</span>
+                <Badge variant="violet">{t("overview.kpi.live", { n: data.blog.published })}</Badge>
               </div>
               <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.blog.total}</div>
               <div className="mt-1 text-[11px] text-muted-foreground">
-                {data.blog.drafts} draft · {data.blog.changed} unpublished changes
+                {t("overview.kpi.blogSub", { drafts: data.blog.drafts, changed: data.blog.changed })}
               </div>
             </CardContent>
           </Card>
@@ -169,14 +182,16 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
           <Card className="lg:col-span-2">
             <CardHeader>
               <div>
-                <CardTitle>Downloads &amp; Fame Events ({range})</CardTitle>
-                <CardDescription>Daily UTC aggregates from DB.fame_events</CardDescription>
+                <CardTitle>{t("overview.chart.title", { range: rangeLabel })}</CardTitle>
+                <CardDescription>{t("overview.chart.desc")}</CardDescription>
               </div>
               <Badge className="font-mono">DB.fame_events</Badge>
             </CardHeader>
             <CardContent className="h-56 pt-4">
               {isLoading ? (
-                <div className="grid h-full place-items-center text-xs text-muted-foreground">Loading chart…</div>
+                <div className="grid h-full place-items-center text-xs text-muted-foreground">
+                  {t("overview.chart.loading")}
+                </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={data?.trend ?? []} margin={{ top: 6, right: 8, left: -16, bottom: 0 }}>
@@ -197,8 +212,22 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                         fontSize: "11px",
                       }}
                     />
-                    <Area type="monotone" dataKey="events" name="Fame Events" stroke="var(--foreground)" fill="url(#eventsGrad)" strokeWidth={1.8} />
-                    <Area type="monotone" dataKey="downloads" name="Downloads" stroke="#2563eb" fillOpacity={0} strokeWidth={1.6} />
+                    <Area
+                      type="monotone"
+                      dataKey="events"
+                      name={t("overview.chart.fameEvents")}
+                      stroke="var(--foreground)"
+                      fill="url(#eventsGrad)"
+                      strokeWidth={1.8}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="downloads"
+                      name={t("overview.chart.downloads")}
+                      stroke="#2563eb"
+                      fillOpacity={0}
+                      strokeWidth={1.6}
+                    />
                   </AreaChart>
                 </ResponsiveContainer>
               )}
@@ -209,10 +238,10 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
         <Card className={session.abilities.gizlets ? "" : "lg:col-span-3"}>
           <CardHeader>
             <div>
-              <CardTitle>Edge Probes (24h)</CardTitle>
-              <CardDescription>Read-only from STATUS_DB.status_probes</CardDescription>
+              <CardTitle>{t("overview.probes.title")}</CardTitle>
+              <CardDescription>{t("overview.probes.desc")}</CardDescription>
             </div>
-            <Badge variant="success">Direct CF</Badge>
+            <Badge variant="success">{t("overview.probes.directCf")}</Badge>
           </CardHeader>
           <CardContent className="flex flex-col gap-3.5">
             {(data?.probes ?? []).map((p) => (
@@ -220,7 +249,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                 <div className="mb-1 flex items-center justify-between text-xs">
                   <span className="font-mono font-semibold">{p.host}</span>
                   <span className="tnum text-[11px] text-muted-foreground">
-                    {p.uptime_pct !== null ? `${p.uptime_pct}%` : "no data"}
+                    {p.uptime_pct !== null ? `${p.uptime_pct}%` : t("common.noData")}
                     {p.avg_latency_ms !== null ? ` · ${p.avg_latency_ms}ms` : ""}
                   </span>
                 </div>
@@ -228,7 +257,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                   {p.hours.map((h) => (
                     <span
                       key={h.hour}
-                      title={`${h.hour.slice(0, 16)}Z · ${h.status}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
+                      title={`${h.hour.slice(0, 16)}Z · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
                       className={`flex-1 rounded-[2px] ${
                         h.status === "ok"
                           ? "bg-emerald-500/90"
@@ -244,8 +273,11 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
               </div>
             ))}
             <div className="border-t border-border pt-2.5 text-[11px] text-muted-foreground">
-              <code>dashboard.gizlet.io</code> connects directly to Cloudflare and does not route through{" "}
-              <code>gizlet.cc</code>.
+              {t("overview.probes.notePrefix")}
+              <code>dashboard.gizlet.io</code>
+              {t("overview.probes.noteMid")}
+              <code>gizlet.cc</code>
+              {t("overview.probes.noteSuffix")}
             </div>
           </CardContent>
         </Card>
@@ -256,21 +288,21 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
         <Card>
           <CardHeader>
             <div>
-              <CardTitle>Recent Blog Posts</CardTitle>
-              <CardDescription>Editor working queue</CardDescription>
+              <CardTitle>{t("overview.recentBlog.title")}</CardTitle>
+              <CardDescription>{t("overview.recentBlog.desc")}</CardDescription>
             </div>
             <Button variant="default" size="sm" onClick={() => navigate("/blog")}>
-              Open Blog CMS
+              {t("overview.recentBlog.openCms")}
             </Button>
           </CardHeader>
           <CardContent className="p-0">
             <Table className="border-0 rounded-none">
               <thead>
                 <tr>
-                  <Th>Post</Th>
-                  <Th>Category</Th>
-                  <Th>State</Th>
-                  <Th>Updated</Th>
+                  <Th>{t("overview.recentBlog.col.post")}</Th>
+                  <Th>{t("overview.recentBlog.col.category")}</Th>
+                  <Th>{t("overview.recentBlog.col.state")}</Th>
+                  <Th>{t("common.updated")}</Th>
                 </tr>
               </thead>
               <tbody>
@@ -285,14 +317,14 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                       <div className="font-mono text-[11px] text-muted-foreground">/blog/{p.slug}</div>
                     </Td>
                     <Td>
-                      <Badge>{p.category}</Badge>
+                      <Badge>{tEnum("blogCat", p.category)}</Badge>
                     </Td>
                     <Td>
                       <Badge variant={p.state === "published" ? "success" : p.state === "changed" ? "warning" : "info"}>
-                        {p.state}
+                        {tEnum("blogState", p.state)}
                       </Badge>
                     </Td>
-                    <Td className="text-muted-foreground">{formatRelative(p.updated_at)}</Td>
+                    <Td className="text-muted-foreground">{formatRelative(p.updated_at, locale)}</Td>
                   </tr>
                 ))}
               </tbody>
@@ -304,27 +336,25 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
           <Card>
             <CardHeader>
               <div>
-                <CardTitle>Awaiting Editorial Approval</CardTitle>
-                <CardDescription>Ready releases with unlocked visibility awaiting listing decision</CardDescription>
+                <CardTitle>{t("overview.awaiting.title")}</CardTitle>
+                <CardDescription>{t("overview.awaiting.desc")}</CardDescription>
               </div>
               <Button variant="outline" size="sm" onClick={() => navigate("/gizlets")}>
-                All Gizlets
+                {t("overview.awaiting.allGizlets")}
               </Button>
             </CardHeader>
             <CardContent className="p-0">
               {(data?.awaiting ?? []).length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted-foreground">
-                  No Gizlets currently awaiting editorial approval.
-                </div>
+                <div className="py-8 text-center text-xs text-muted-foreground">{t("overview.awaiting.empty")}</div>
               ) : (
                 <Table className="border-0 rounded-none">
                   <thead>
                     <tr>
-                      <Th>Gizlet</Th>
-                      <Th>Source</Th>
-                      <Th>Version</Th>
-                      <Th>Warnings</Th>
-                      <Th className="text-right">Actions</Th>
+                      <Th>{t("overview.awaiting.col.gizlet")}</Th>
+                      <Th>{t("overview.awaiting.col.source")}</Th>
+                      <Th>{t("overview.awaiting.col.version")}</Th>
+                      <Th>{t("overview.awaiting.col.warnings")}</Th>
+                      <Th className="text-right">{t("common.actions")}</Th>
                     </tr>
                   </thead>
                   <tbody>
@@ -335,14 +365,14 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                           <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
                         </Td>
                         <Td>
-                          <Badge>{g.source}</Badge>
+                          <Badge>{tEnum("source", g.source)}</Badge>
                         </Td>
                         <Td className="font-mono">{g.version ? `v${g.version}` : "—"}</Td>
                         <Td>
                           {g.warnings.length ? (
                             <Badge variant="warning">{g.warnings.join(", ")}</Badge>
                           ) : (
-                            <Badge variant="success">0 warnings</Badge>
+                            <Badge variant="success">{t("overview.awaiting.zeroWarnings")}</Badge>
                           )}
                         </Td>
                         <Td className="text-right whitespace-nowrap">
@@ -352,7 +382,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                               variant="outline"
                               onClick={() => navigate(`/gizlets?inspect=${encodeURIComponent(g.repo)}`)}
                             >
-                              Inspect
+                              {t("overview.awaiting.inspect")}
                             </Button>
                             <Button
                               size="sm"
@@ -360,7 +390,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                               disabled={approveMutation.isPending}
                               onClick={() => approveMutation.mutate(g.repo)}
                             >
-                              Approve Listed
+                              {t("overview.awaiting.approve")}
                             </Button>
                           </div>
                         </Td>

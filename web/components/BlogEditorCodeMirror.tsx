@@ -1,11 +1,12 @@
 import * as React from "react";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import { html } from "@codemirror/lang-html";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { apiUploadImage } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 
 interface BlogEditorCodeMirrorProps {
   value: string;
@@ -24,12 +25,18 @@ export function BlogEditorCodeMirror({
   onImageUploaded,
   onError,
 }: BlogEditorCodeMirrorProps) {
+  const { t } = useI18n();
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const viewRef = React.useRef<EditorView | null>(null);
+  const placeholderCompRef = React.useRef(new Compartment());
   const onChangeRef = React.useRef(onChange);
   const formatRef = React.useRef(format);
+  const uploadErrRef = React.useRef(t("blog.toast.uploadFailed"));
   onChangeRef.current = onChange;
   formatRef.current = format;
+  uploadErrRef.current = t("blog.toast.uploadFailed");
+
+  const placeholderText = format === "html" ? t("blog.editor.placeholderHtml") : t("blog.editor.placeholderMd");
 
   const uploadAndInsert = React.useCallback(
     async (file: File, view: EditorView) => {
@@ -47,7 +54,7 @@ export function BlogEditorCodeMirror({
         });
         onImageUploaded?.(res.path);
       } catch (err) {
-        onError?.(err instanceof Error ? err.message : "Image upload failed");
+        onError?.(err instanceof Error ? err.message : uploadErrRef.current);
       }
     },
     [onError, onImageUploaded],
@@ -66,7 +73,7 @@ export function BlogEditorCodeMirror({
         keymap.of([...defaultKeymap, ...historyKeymap]),
         langExt,
         ...(dark ? [oneDark] : []),
-        placeholder(format === "html" ? "Write HTML document or fragment…" : "Write Markdown post… (paste or drop images to upload)"),
+        placeholderCompRef.current.of(placeholder(placeholderText)),
         EditorView.lineWrapping,
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
@@ -117,6 +124,15 @@ export function BlogEditorCodeMirror({
     // Rebuild editor when format or dark mode changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [format, dark]);
+
+  // Dynamically reconfigure placeholder on UI locale change without resetting undo history
+  React.useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: placeholderCompRef.current.reconfigure(placeholder(placeholderText)),
+    });
+  }, [placeholderText]);
 
   // Sync external value changes (switching post or locale)
   React.useEffect(() => {

@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp, ImagePlus, Pin, Plus, Trash2 } from "lucide-react";
 import { ApiError, apiFetch, apiUploadImage } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatRelative } from "@/lib/utils";
 import { BlogEditorCodeMirror } from "@/components/BlogEditorCodeMirror";
 import { SandboxedPreview } from "@/components/SandboxedPreview";
@@ -55,6 +56,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
   const [params] = useSearchParams();
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { locale: uiLocale, t, tEnum } = useI18n();
 
   const { data: listData, isLoading } = useQuery({
     queryKey: ["blog-posts"],
@@ -194,7 +196,6 @@ export function BlogPage({ dark }: { dark: boolean }) {
     }
     if (!fullPost || fullPost.id !== selectedId) return;
     const key = `${fullPost.id}:${fullPost.revision}`;
-    // Never overwrite unsaved user edits on background refetches of the same post.
     if (loadedKeyRef.current === key) return;
     if (loadedKeyRef.current?.startsWith(`${fullPost.id}:`) && isDirty) return;
     hydrateFromPost(fullPost);
@@ -205,7 +206,6 @@ export function BlogPage({ dark }: { dark: boolean }) {
     setCopies((prev) => ({ ...prev, [activeLocale]: { ...prev[activeLocale], ...patch } }));
   };
 
-  // Fetch server-rendered markdown preview when switching to preview tab
   React.useEffect(() => {
     if (mode !== "preview" || format !== "markdown") return;
     let cancelled = false;
@@ -222,7 +222,6 @@ export function BlogPage({ dark }: { dark: boolean }) {
     };
   }, [mode, format, currentCopy.body, activeLocale]);
 
-  // Wire postMessage + height sync for ```html live sandboxed frames inside Markdown previews
   React.useEffect(() => {
     if (mode !== "preview" || format !== "markdown" || !previewHtml) return;
     const container = previewContainerRef.current;
@@ -318,13 +317,11 @@ export function BlogPage({ dark }: { dark: boolean }) {
 
   const applyServerResultPreservingPendingEdits = React.useCallback(
     (serverPost: BlogPostFull, submittedSnapshot: string, submittedTargetId: number | "new" | null) => {
-      // Never apply a stale response onto a different post if the user switched editors mid-flight.
       if (selectedIdRef.current !== submittedTargetId) return;
       setSelectedId(serverPost.id);
       if (currentSnapshotRef.current === submittedSnapshot) {
         hydrateFromPost(serverPost);
       } else {
-        // User typed additional edits on the same post while the mutation was in flight: advance revision & baseline without clobbering.
         setRevision(serverPost.revision);
         setStaleConflict(false);
         setSavedSnapshot(snapshotForPost(serverPost));
@@ -354,7 +351,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
     },
     onSuccess: ({ saved, submittedSnapshot, submittedTargetId }) => {
       applyServerResultPreservingPendingEdits(saved, submittedSnapshot, submittedTargetId);
-      toast(`Saved draft rev ${saved.revision}`);
+      toast(t("blog.toast.saved", { n: saved.revision }));
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", saved.id] });
     },
@@ -362,7 +359,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
       if (err instanceof ApiError && err.status === 409 && err.code === "stale") {
         setStaleConflict(true);
       }
-      toast(err instanceof Error ? err.message : "Save failed", "error");
+      toast(err instanceof Error ? err.message : t("blog.toast.saveFailed"), "error");
     },
   });
 
@@ -390,7 +387,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
         });
         rev = saved.revision;
       }
-      if (typeof postId !== "number") throw new Error("Select a post to publish");
+      if (typeof postId !== "number") throw new Error(t("blog.toast.selectToPublish"));
       const pub = await apiFetch<BlogPostFull>(`/api/v1/blog/posts/${postId}/publish`, {
         method: "POST",
         body: { revision: rev },
@@ -399,43 +396,43 @@ export function BlogPage({ dark }: { dark: boolean }) {
     },
     onSuccess: ({ pub, submittedSnapshot, submittedTargetId }) => {
       applyServerResultPreservingPendingEdits(pub, submittedSnapshot, submittedTargetId);
-      toast(`Published /blog/${pub.slug}`);
+      toast(t("blog.toast.published", { slug: pub.slug }));
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", pub.id] });
     },
     onError: (err) => {
       if (err instanceof ApiError && err.status === 409 && err.code === "stale") setStaleConflict(true);
-      toast(err instanceof Error ? err.message : "Publish failed", "error");
+      toast(err instanceof Error ? err.message : t("blog.toast.publishFailed"), "error");
     },
   });
 
   const withdrawMut = useMutation({
     mutationFn: () => apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}/withdraw`, { method: "POST" }),
     onSuccess: (res) => {
-      toast(`Withdrew /blog/${res.slug}`);
+      toast(t("blog.toast.withdrew", { slug: res.slug }));
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", res.id] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Withdraw failed", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("blog.toast.withdrawFailed"), "error"),
   });
 
   const deleteMut = useMutation({
     mutationFn: () => apiFetch(`/api/v1/blog/posts/${selectedId}`, { method: "DELETE" }),
     onSuccess: () => {
-      toast("Deleted post");
+      toast(t("blog.toast.deleted"));
       setSelectedId(null);
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Delete failed", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("blog.toast.deleteFailed"), "error"),
   });
 
   const featuredMut = useMutation({
     mutationFn: (ids: number[]) => apiFetch<{ featured: number[] }>("/api/v1/blog/featured", { method: "PUT", body: { featured: ids } }),
     onSuccess: () => {
-      toast("Updated pinned blog posts");
+      toast(t("blog.toast.pinsUpdated"));
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update pins", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("blog.toast.pinsFailed"), "error"),
   });
 
   const featuredIds = listData?.featured ?? [];
@@ -463,9 +460,9 @@ export function BlogPage({ dark }: { dark: boolean }) {
       const res = await apiUploadImage(file);
       const snippet = format === "html" ? `<img src="${res.path}" alt="" loading="lazy">` : `\n![](${res.path})\n`;
       updateCurrentCopy({ body: currentCopy.body + snippet });
-      toast(`Uploaded ${res.path}`);
+      toast(t("blog.toast.uploaded", { path: res.path }));
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Image upload failed", "error");
+      toast(err instanceof Error ? err.message : t("blog.toast.uploadFailed"), "error");
     }
   };
 
@@ -473,15 +470,16 @@ export function BlogPage({ dark }: { dark: boolean }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-bold tracking-tight">Blog CMS</h1>
+          <h1 className="text-lg font-bold tracking-tight">{t("blog.title")}</h1>
           <p className="text-xs text-muted-foreground">
-            4 locales (<code>en / zh-CN / zh-TW / ja</code>), optimistic-lock revisions, overview pins (max 12), and
-            opaque sandboxed preview.
+            {t("blog.subtitlePrefix")}
+            <code>en / zh-CN / zh-TW / ja</code>
+            {t("blog.subtitleSuffix")}
           </p>
         </div>
         <Button variant="default" size="sm" onClick={() => setSelectedId("new")}>
           <Plus className="h-3.5 w-3.5" />
-          New Post
+          {t("blog.newPost")}
         </Button>
       </div>
 
@@ -490,11 +488,11 @@ export function BlogPage({ dark }: { dark: boolean }) {
         <div className="flex flex-col gap-3">
           <Card>
             <CardHeader>
-              <CardTitle>Pinned Overview ({featuredIds.length}/12)</CardTitle>
+              <CardTitle>{t("blog.pinnedOverview", { n: featuredIds.length })}</CardTitle>
             </CardHeader>
             <div className="divide-y divide-border">
               {featuredIds.length === 0 ? (
-                <div className="px-3 py-4 text-center text-xs text-muted-foreground">No pinned posts</div>
+                <div className="px-3 py-4 text-center text-xs text-muted-foreground">{t("blog.noPinned")}</div>
               ) : (
                 featuredIds.map((pid, idx) => {
                   const p = posts.find((x) => x.id === pid);
@@ -514,7 +512,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                           <ArrowDown className="h-3 w-3" />
                         </Button>
                         <Button size="sm" variant="ghost" onClick={() => togglePin(pid)}>
-                          Unpin
+                          {t("blog.unpin")}
                         </Button>
                       </div>
                     </div>
@@ -526,11 +524,11 @@ export function BlogPage({ dark }: { dark: boolean }) {
 
           <Card>
             <CardHeader>
-              <CardTitle>All Posts ({posts.length})</CardTitle>
+              <CardTitle>{t("blog.allPosts", { n: posts.length })}</CardTitle>
             </CardHeader>
             <div className="max-h-[540px] divide-y divide-border overflow-y-auto">
               {isLoading ? (
-                <div className="py-6 text-center text-xs text-muted-foreground">Loading posts…</div>
+                <div className="py-6 text-center text-xs text-muted-foreground">{t("blog.loadingPosts")}</div>
               ) : (
                 posts.map((p) => (
                   <button
@@ -544,14 +542,14 @@ export function BlogPage({ dark }: { dark: boolean }) {
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-semibold">{p.title}</span>
                       <Badge variant={p.state === "published" ? "success" : p.state === "changed" ? "warning" : "info"}>
-                        {p.state}
+                        {tEnum("blogState", p.state)}
                       </Badge>
                     </div>
                     <div className="flex items-center justify-between font-mono text-[10.5px] text-muted-foreground">
                       <span className="truncate">
-                        {p.category} · /blog/{p.slug}
+                        {tEnum("blogCat", p.category)} · /blog/{p.slug}
                       </span>
-                      <span>{formatRelative(p.updated_at)}</span>
+                      <span>{formatRelative(p.updated_at, uiLocale)}</span>
                     </div>
                   </button>
                 ))
@@ -566,20 +564,22 @@ export function BlogPage({ dark }: { dark: boolean }) {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <CardTitle className="truncate">
-                  {selectedId === "new" ? "New Blog Post" : fullPost?.title ?? "Select a post"}
+                  {selectedId === "new" ? t("blog.newBlogPost") : fullPost?.title ?? t("blog.selectPost")}
                 </CardTitle>
-                {typeof selectedId === "number" && <Badge className="font-mono">rev {revision}</Badge>}
-                {isDirty && <Badge variant="warning">Unsaved</Badge>}
+                {typeof selectedId === "number" && (
+                  <Badge className="font-mono">{t("blog.revBadge", { n: revision })}</Badge>
+                )}
+                {isDirty && <Badge variant="warning">{t("blog.unsavedBadge")}</Badge>}
               </div>
               <CardDescription className="font-mono">
-                {slug ? `https://gizlet.io/blog/${slug}` : "unsaved draft"} · {format}
+                {slug ? `https://gizlet.io/blog/${slug}` : t("blog.unsavedDraft")} · {format}
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               {typeof selectedId === "number" && (
                 <Button size="sm" variant="outline" onClick={() => togglePin(selectedId)}>
                   <Pin className="h-3 w-3" />
-                  {isPinned ? "Pinned" : "Pin"}
+                  {isPinned ? t("blog.pinned") : t("blog.pin")}
                 </Button>
               )}
               <Button
@@ -588,7 +588,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                 disabled={saveMut.isPending}
                 onClick={() => saveMut.mutate({ submittedSnapshot: currentSnapshot, submittedTargetId: selectedId })}
               >
-                Save Draft
+                {t("blog.saveDraft")}
               </Button>
               {selectedId !== null && (
                 <Button
@@ -597,17 +597,23 @@ export function BlogPage({ dark }: { dark: boolean }) {
                   disabled={publishMut.isPending || saveMut.isPending}
                   onClick={() => publishMut.mutate({ submittedSnapshot: currentSnapshot, submittedTargetId: selectedId })}
                 >
-                  {isDirty || selectedId === "new" ? "Save & Publish" : `Publish rev ${revision}`}
+                  {isDirty || selectedId === "new" ? t("blog.saveAndPublish") : t("blog.publishRev", { n: revision })}
                 </Button>
               )}
               {typeof selectedId === "number" && (
                 <>
                   {fullPost?.state !== "draft" && (
                     <Button size="sm" variant="outline" disabled={withdrawMut.isPending} onClick={() => withdrawMut.mutate()}>
-                      Withdraw
+                      {t("blog.withdraw")}
                     </Button>
                   )}
-                  <Button size="sm" variant="destructive" disabled={deleteMut.isPending} onClick={() => deleteMut.mutate()}>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={deleteMut.isPending}
+                    onClick={() => deleteMut.mutate()}
+                    aria-label={t("common.delete")}
+                  >
                     <Trash2 className="h-3 w-3" />
                   </Button>
                 </>
@@ -618,7 +624,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
           <CardContent className="flex flex-col gap-3">
             {staleConflict && (
               <div className="flex items-center justify-between rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-                <span>Conflict (409 stale): another editor updated this post. Reload to get the latest revision.</span>
+                <span>{t("blog.staleConflict")}</span>
                 <Button
                   size="sm"
                   variant="outline"
@@ -629,35 +635,35 @@ export function BlogPage({ dark }: { dark: boolean }) {
                     });
                   }}
                 >
-                  Reload Latest
+                  {t("blog.reloadLatest")}
                 </Button>
               </div>
             )}
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Slug</label>
+                <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.slug")}</label>
                 <Input value={slug} onChange={(e) => setSlug(e.target.value)} className="font-mono" placeholder="my-post-slug" />
               </div>
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Category</label>
+                <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.category")}</label>
                 <NativeSelect value={category} onChange={(e) => setCategory(e.target.value)}>
                   {CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
-                      {cat}
+                      {tEnum("blogCat", cat)}
                     </option>
                   ))}
                 </NativeSelect>
               </div>
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Format</label>
+                <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.format")}</label>
                 <NativeSelect value={format} onChange={(e) => setFormat(e.target.value as "markdown" | "html")}>
-                  <option value="markdown">markdown</option>
-                  <option value="html">html (sandboxed)</option>
+                  <option value="markdown">{t("blog.field.formatMarkdown")}</option>
+                  <option value="html">{t("blog.field.formatHtml")}</option>
                 </NativeSelect>
               </div>
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Source Locale</label>
+                <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.sourceLocale")}</label>
                 <NativeSelect value={sourceLocale} onChange={(e) => setSourceLocale(e.target.value as Locale)}>
                   {LOCALES.map((loc) => (
                     <option key={loc} value={loc}>
@@ -669,7 +675,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
             </div>
 
             <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">Tags (comma separated)</label>
+              <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.tags")}</label>
               <Input value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="os, release, raylib" />
             </div>
 
@@ -699,7 +705,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
                 <Button size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
                   <ImagePlus className="h-3.5 w-3.5" />
-                  Upload Image
+                  {t("blog.uploadImage")}
                 </Button>
                 <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
                   <button
@@ -709,7 +715,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                       mode === "write" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
                     }`}
                   >
-                    Write
+                    {t("blog.mode.write")}
                   </button>
                   <button
                     type="button"
@@ -718,7 +724,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                       mode === "preview" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
                     }`}
                   >
-                    Sandboxed Preview
+                    {t("blog.mode.preview")}
                   </button>
                 </div>
               </div>
@@ -728,12 +734,12 @@ export function BlogPage({ dark }: { dark: boolean }) {
               <Input
                 value={currentCopy.title}
                 onChange={(e) => updateCurrentCopy({ title: e.target.value })}
-                placeholder={`Title (${activeLocale})`}
+                placeholder={t("blog.placeholder.title", { locale: activeLocale })}
               />
               <Input
                 value={currentCopy.summary}
                 onChange={(e) => updateCurrentCopy({ summary: e.target.value })}
-                placeholder={`Summary (${activeLocale})`}
+                placeholder={t("blog.placeholder.summary", { locale: activeLocale })}
               />
             </div>
 
@@ -743,16 +749,20 @@ export function BlogPage({ dark }: { dark: boolean }) {
                 format={format}
                 dark={dark}
                 onChange={(next) => updateCurrentCopy({ body: next })}
-                onImageUploaded={(p) => toast(`Uploaded ${p}`)}
+                onImageUploaded={(p) => toast(t("blog.toast.uploaded", { path: p }))}
                 onError={(m) => toast(m, "error")}
               />
             ) : format === "html" ? (
               <div className="flex flex-col gap-2">
                 <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                  <Badge variant="info">Sandboxed Frame · Opaque Origin (no allow-same-origin)</Badge>
+                  <Badge variant="info">{t("blog.previewBadge")}</Badge>
                   <span className="font-mono">/blog-frame/preview</span>
                 </div>
-                <SandboxedPreview body={currentCopy.body} lang={activeLocale} title={currentCopy.title || "HTML Preview"} />
+                <SandboxedPreview
+                  body={currentCopy.body}
+                  lang={activeLocale}
+                  title={currentCopy.title || t("blog.previewTitle")}
+                />
               </div>
             ) : (
               <div
