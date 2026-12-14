@@ -165,12 +165,12 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
       }),
       colHelper.accessor("version", {
         header: t("gizlets.col.version"),
-        cell: (info) => <span className="font-mono">{info.getValue() ? `v${info.getValue()}` : "—"}</span>,
+        cell: (info) => <span className="whitespace-nowrap font-mono">{info.getValue() ? `v${info.getValue()}` : "—"}</span>,
       }),
       colHelper.accessor("visibility", {
         header: t("gizlets.col.visibility"),
         cell: (info) => (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 whitespace-nowrap">
             {visBadge(info.getValue(), tEnum("vis", info.getValue()))}
             {info.row.original.locked && <span className="text-[10.5px] text-muted-foreground">{t("gizlets.locked")}</span>}
           </div>
@@ -194,12 +194,12 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
         },
       }),
       colHelper.accessor("flame", {
-        header: t("gizlets.col.flame"),
-        cell: (info) => <span className="tnum font-mono">{info.getValue().toLocaleString()}</span>,
+        header: () => <div className="text-right">{t("gizlets.col.flame")}</div>,
+        cell: (info) => <div className="tnum text-right font-mono">{info.getValue().toLocaleString()}</div>,
       }),
       colHelper.accessor("updated_at", {
         header: t("gizlets.col.updated"),
-        cell: (info) => <span className="text-muted-foreground">{formatRelative(info.getValue(), locale)}</span>,
+        cell: (info) => <span className="whitespace-nowrap text-muted-foreground">{formatRelative(info.getValue(), locale)}</span>,
       }),
     ],
     [locale, t, tEnum],
@@ -221,62 +221,87 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-bold tracking-tight">{t("gizlets.title")}</h1>
-          <p className="text-xs text-muted-foreground">
+    <Tabs value={tab} onValueChange={setTab} className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-lg font-bold leading-snug tracking-tight">{t("gizlets.title")}</h1>
+          <p className="text-xs leading-relaxed text-muted-foreground">
             {t("gizlets.subtitlePrefix")}
             <code>awesome</code>
             {t("gizlets.subtitleSuffix")}
           </p>
         </div>
-        <Tabs value={tab} onValueChange={setTab}>
-          <TabsList>
-            <TabsTrigger value="all">{t("gizlets.tab.all", { n: data?.gizlets.length ?? 0 })}</TabsTrigger>
-            <TabsTrigger value="featured">{t("gizlets.tab.featured")}</TabsTrigger>
-          </TabsList>
-        </Tabs>
+        <TabsList className="shrink-0">
+          <TabsTrigger value="all">{t("gizlets.tab.all", { n: data?.gizlets.length ?? 0 })}</TabsTrigger>
+          <TabsTrigger value="featured">{t("gizlets.tab.featured")}</TabsTrigger>
+        </TabsList>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsContent value="all" className="flex flex-col gap-3">
+      <TabsContent value="all" className="flex flex-col gap-4">
+        <div className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t("gizlets.searchPlaceholder")}
-              className="w-64"
+              className="w-full sm:w-64"
             />
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(["", "listed", "published", "unpublished", "blocked"] as const).map((v) => (
-                <Button key={v || "all"} size="sm" variant={visFilter === v ? "default" : "outline"} onClick={() => setVisFilter(v)}>
+                <Button key={v || "all"} variant={visFilter === v ? "default" : "outline"} onClick={() => setVisFilter(v)}>
                   {v ? tEnum("vis", v) : t("common.all")}
                 </Button>
               ))}
             </div>
-            <NativeSelect value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} aria-label={t("gizlets.filter.kindAria")}>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect
+              value={kindFilter}
+              onChange={(e) => setKindFilter(e.target.value)}
+              aria-label={t("gizlets.filter.kindAria")}
+              className="w-full sm:w-auto"
+            >
               <option value="">{t("gizlets.filter.allKinds")}</option>
               <option value="app">{tEnum("kind", "app")}</option>
               <option value="service">{tEnum("kind", "service")}</option>
               <option value="runtime">{tEnum("kind", "runtime")}</option>
             </NativeSelect>
-            <NativeSelect value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} aria-label={t("gizlets.filter.sourceAria")}>
+            <NativeSelect
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              aria-label={t("gizlets.filter.sourceAria")}
+              className="w-full sm:w-auto"
+            >
               <option value="">{t("gizlets.filter.allSources")}</option>
               <option value="github">{tEnum("source", "github")}</option>
               <option value="hosted">{tEnum("source", "hosted")}</option>
             </NativeSelect>
-            <NativeSelect value={warnFilter} onChange={(e) => setWarnFilter(e.target.value)} aria-label={t("gizlets.filter.warningsAria")}>
+            <NativeSelect
+              value={warnFilter}
+              onChange={(e) => setWarnFilter(e.target.value)}
+              aria-label={t("gizlets.filter.warningsAria")}
+              className="w-full sm:w-auto"
+            >
               <option value="">{t("gizlets.filter.warningsAny")}</option>
               <option value="1">{t("gizlets.filter.warningsYes")}</option>
               <option value="0">{t("gizlets.filter.warningsNo")}</option>
             </NativeSelect>
-            <NativeSelect value={publishFilter} onChange={(e) => setPublishFilter(e.target.value)} aria-label={t("gizlets.filter.publishAria")}>
+            <NativeSelect
+              value={publishFilter}
+              onChange={(e) => setPublishFilter(e.target.value)}
+              aria-label={t("gizlets.filter.publishAria")}
+              className="w-full sm:w-auto"
+            >
               <option value="">{t("gizlets.filter.publishAny")}</option>
               <option value="1">{t("gizlets.filter.publishYes")}</option>
               <option value="0">{t("gizlets.filter.publishNo")}</option>
             </NativeSelect>
-            <NativeSelect value={sort} onChange={(e) => setSort(e.target.value)} aria-label={t("gizlets.sort.aria")}>
+            <NativeSelect
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+              aria-label={t("gizlets.sort.aria")}
+              className="w-full sm:ml-auto sm:w-auto"
+            >
               <option value="updated">{t("gizlets.sort.updated")}</option>
               <option value="flame">{t("gizlets.sort.flame")}</option>
               <option value="downloads">{t("gizlets.sort.downloads")}</option>
@@ -284,51 +309,51 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               <option value="name">{t("gizlets.sort.name")}</option>
             </NativeSelect>
           </div>
+        </div>
 
-          <Table>
-            <thead>
-              {table.getHeaderGroups().map((hg) => (
-                <tr key={hg.id}>
-                  {hg.headers.map((header) => (
-                    <Th key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</Th>
+        <Table>
+          <thead>
+            {table.getHeaderGroups().map((hg) => (
+              <tr key={hg.id}>
+                {hg.headers.map((header) => (
+                  <Th key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</Th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+          <tbody>
+            {isLoading ? (
+              <tr>
+                <Td colSpan={columns.length} className="py-8 text-center text-muted-foreground">
+                  {t("gizlets.loading")}
+                </Td>
+              </tr>
+            ) : table.getRowModel().rows.length === 0 ? (
+              <tr>
+                <Td colSpan={columns.length} className="py-8 text-center text-muted-foreground">
+                  {t("gizlets.empty")}
+                </Td>
+              </tr>
+            ) : (
+              table.getRowModel().rows.map((row) => (
+                <tr
+                  key={row.id}
+                  onClick={() => setInspectRepo(row.original.repo)}
+                  className="cursor-pointer hover:bg-muted/60"
+                >
+                  {row.getVisibleCells().map((cell) => (
+                    <Td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</Td>
                   ))}
                 </tr>
-              ))}
-            </thead>
-            <tbody>
-              {isLoading ? (
-                <tr>
-                  <Td colSpan={columns.length} className="py-8 text-center text-muted-foreground">
-                    {t("gizlets.loading")}
-                  </Td>
-                </tr>
-              ) : table.getRowModel().rows.length === 0 ? (
-                <tr>
-                  <Td colSpan={columns.length} className="py-8 text-center text-muted-foreground">
-                    {t("gizlets.empty")}
-                  </Td>
-                </tr>
-              ) : (
-                table.getRowModel().rows.map((row) => (
-                  <tr
-                    key={row.id}
-                    onClick={() => setInspectRepo(row.original.repo)}
-                    className="cursor-pointer hover:bg-muted/60"
-                  >
-                    {row.getVisibleCells().map((cell) => (
-                      <Td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</Td>
-                    ))}
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </Table>
-        </TabsContent>
+              ))
+            )}
+          </tbody>
+        </Table>
+      </TabsContent>
 
-        <TabsContent value="featured">
-          <FeaturedEditor onInspect={setInspectRepo} />
-        </TabsContent>
-      </Tabs>
+      <TabsContent value="featured">
+        <FeaturedEditor onInspect={setInspectRepo} />
+      </TabsContent>
 
       {inspectRepo && (
         <GizletInspectorSheet
@@ -337,7 +362,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
           onClose={closeSheet}
         />
       )}
-    </div>
+    </Tabs>
   );
 }
 
@@ -433,10 +458,10 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
         <SheetContent>
           <div className="flex items-start justify-between gap-2 border-b border-border px-5 py-4">
             <div className="min-w-0">
-              <DialogTitle className="truncate text-sm font-semibold">{g?.name ?? repo}</DialogTitle>
+              <DialogTitle className="truncate pr-0 text-sm font-semibold">{g?.name ?? repo}</DialogTitle>
               <DialogDescription className="truncate font-mono text-[11px]">{repo}</DialogDescription>
             </div>
-            <Button variant="ghost" size="icon" onClick={onClose} aria-label={t("common.close")}>
+            <Button variant="ghost" size="icon" className="shrink-0" onClick={onClose} aria-label={t("common.close")}>
               <X className="h-4 w-4" />
             </Button>
           </div>
@@ -455,9 +480,14 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                   <Badge className="tnum font-mono">{t("gizlets.inspector.flame", { n: g.flame })}</Badge>
                 </div>
 
-                <div className="flex flex-col gap-2 rounded-md border border-border p-3">
+                <div className="flex flex-col gap-2.5 rounded-md border border-border p-3.5">
                   <label className="text-xs font-medium">{t("gizlets.inspector.visibility")}</label>
-                  <NativeSelect value={vis} onChange={(e) => setVis(e.target.value)} disabled={g.visibility === "blocked" && !isAdmin}>
+                  <NativeSelect
+                    value={vis}
+                    onChange={(e) => setVis(e.target.value)}
+                    disabled={g.visibility === "blocked" && !isAdmin}
+                    className="w-full"
+                  >
                     <option value="auto">{t("gizlets.inspector.visAuto")}</option>
                     <option value="listed">{t("gizlets.inspector.visListed")}</option>
                     <option value="published">{t("gizlets.inspector.visPublished")}</option>
@@ -465,7 +495,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                     {isAdmin && <option value="blocked">{t("gizlets.inspector.visBlocked")}</option>}
                   </NativeSelect>
 
-                  <label className="mt-1 text-xs font-medium">{t("gizlets.inspector.reasonLabel")}</label>
+                  <label className="mt-0.5 text-xs font-medium">{t("gizlets.inspector.reasonLabel")}</label>
                   <Input
                     value={reason}
                     onChange={(e) => setReason(e.target.value)}
@@ -473,13 +503,13 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                   />
 
                   {(vis === "unpublished" || vis === "blocked") && (
-                    <div className="mt-1 flex flex-col gap-2 rounded-md border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-900/50 dark:bg-amber-950/30">
+                    <div className="mt-1 flex flex-col gap-2 rounded-md border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-900/50 dark:bg-amber-950/30">
                       <label className="flex items-center gap-2 text-xs font-medium">
                         <input type="checkbox" checked={dmca} onChange={(e) => setDmca(e.target.checked)} />
                         {t("gizlets.inspector.dmcaCheckbox")}
                       </label>
                       {dmca && (
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                           <Input
                             value={claimant}
                             onChange={(e) => setClaimant(e.target.value)}
@@ -502,10 +532,12 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between rounded-md border border-border px-3.5 py-2.5">
-                  <div>
+                <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3.5 py-3">
+                  <div className="min-w-0">
                     <div className="text-xs font-semibold">{t("gizlets.inspector.awesomeTitle")}</div>
-                    <div className="text-[11px] text-muted-foreground">{t("gizlets.inspector.awesomeDesc")}</div>
+                    <div className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
+                      {t("gizlets.inspector.awesomeDesc")}
+                    </div>
                   </div>
                   <Switch
                     checked={g.awesome}
@@ -516,15 +548,15 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                 </div>
 
                 <div>
-                  <h4 className="mb-1.5 text-xs font-semibold">
+                  <h4 className="mb-2 text-xs font-semibold">
                     {t("gizlets.inspector.recentReleases", { n: data.releases.length })}
                   </h4>
-                  <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-col gap-2">
                     {data.releases.slice(0, 6).map((rel) => (
-                      <div key={rel.tag} className="rounded-md border border-border bg-sidebar p-2.5 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-mono font-semibold">{rel.tag}</span>
-                          <div className="flex items-center gap-1">
+                      <div key={rel.tag} className="rounded-md border border-border bg-sidebar p-3 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono font-semibold">{rel.tag}</span>
+                          <div className="flex shrink-0 items-center gap-1">
                             <Badge variant={rel.status === "ready" ? "success" : rel.status === "failed" ? "destructive" : "warning"}>
                               {tEnum("relStatus", rel.status)}
                             </Badge>
@@ -536,12 +568,14 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                           </div>
                         </div>
                         {rel.warnings.length > 0 && (
-                          <div className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                          <div className="mt-1.5 break-words text-[11px] text-amber-600 dark:text-amber-400">
                             {t("gizlets.inspector.warningsPrefix", { list: rel.warnings.join("; ") })}
                           </div>
                         )}
-                        {rel.error && <div className="mt-1 text-[11px] text-red-600 dark:text-red-400">{rel.error}</div>}
-                        <div className="mt-1 font-mono text-[10.5px] text-muted-foreground">
+                        {rel.error && (
+                          <div className="mt-1.5 break-words text-[11px] text-red-600 dark:text-red-400">{rel.error}</div>
+                        )}
+                        <div className="mt-1.5 font-mono text-[10.5px] text-muted-foreground">
                           {t("gizlets.inspector.pkgMeta", { n: rel.packages.length, rev: rel.revision })}
                         </div>
                       </div>
@@ -550,48 +584,48 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                 </div>
 
                 <div>
-                  <h4 className="mb-1.5 text-xs font-semibold">{t("gizlets.inspector.notes", { n: data.notes.length })}</h4>
-                  <div className="flex gap-1.5">
+                  <h4 className="mb-2 text-xs font-semibold">{t("gizlets.inspector.notes", { n: data.notes.length })}</h4>
+                  <div className="flex items-center gap-2">
                     <Input
                       value={noteBody}
                       onChange={(e) => setNoteBody(e.target.value)}
                       placeholder={t("gizlets.inspector.notePlaceholder")}
                     />
                     <Button
-                      size="sm"
                       variant="outline"
+                      className="shrink-0"
                       disabled={!noteBody.trim() || noteMut.isPending}
                       onClick={() => noteMut.mutate()}
                     >
                       {t("common.add")}
                     </Button>
                   </div>
-                  <div className="mt-2 flex flex-col gap-1.5">
+                  <div className="mt-2.5 flex flex-col gap-2">
                     {data.notes.map((n) => (
-                      <div key={n.id} className="rounded-md border border-border bg-sidebar px-3 py-2 text-xs">
-                        <div className="flex justify-between text-[11px] text-muted-foreground">
-                          <strong className="text-foreground">{n.author_name}</strong>
-                          <span>{formatDateTime(n.created_at)}</span>
+                      <div key={n.id} className="rounded-md border border-border bg-sidebar px-3 py-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                          <strong className="truncate text-foreground">{n.author_name}</strong>
+                          <span className="shrink-0 font-mono">{formatDateTime(n.created_at)}</span>
                         </div>
-                        <p className="mt-1 whitespace-pre-wrap">{n.body}</p>
+                        <p className="mt-1 break-words whitespace-pre-wrap leading-relaxed">{n.body}</p>
                       </div>
                     ))}
                   </div>
                 </div>
 
                 {isAdmin && (
-                  <div className="rounded-md border border-red-200 bg-red-50/70 p-3 dark:border-red-900/50 dark:bg-red-950/30">
+                  <div className="rounded-md border border-red-200 bg-red-50/70 p-3.5 dark:border-red-900/50 dark:bg-red-950/30">
                     <div className="text-xs font-semibold text-red-700 dark:text-red-400">
                       {t("gizlets.inspector.dangerZone")}
                     </div>
-                    <p className="mt-1 text-[11px] text-muted-foreground">
+                    <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
                       {t("gizlets.inspector.dangerPrefix")}
                       <code>{repo}</code>
                       {t("gizlets.inspector.dangerMid")}
                       <code>deleted_gizlets</code>
                       {t("gizlets.inspector.dangerSuffix")}
                     </p>
-                    <Button variant="destructive" size="sm" className="mt-2" onClick={() => setDeleteDialog(true)}>
+                    <Button variant="destructive" size="sm" className="mt-2.5" onClick={() => setDeleteDialog(true)}>
                       <Trash2 className="h-3.5 w-3.5" />
                       {t("gizlets.inspector.deletePermanently")}
                     </Button>
@@ -708,21 +742,21 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
             </CardDescription>
           </div>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2">
+        <CardContent className="flex flex-wrap items-center gap-2.5">
           <Input
             value={repoInput}
             onChange={(e) => setRepoInput(e.target.value)}
             placeholder={t("gizlets.featured.repoPlaceholder")}
-            className="w-72 font-mono"
+            className="min-w-[240px] flex-1 font-mono"
           />
           <Input
             value={noteInput}
             onChange={(e) => setNoteInput(e.target.value)}
             placeholder={t("gizlets.featured.notePlaceholder")}
-            className="w-64"
+            className="min-w-[200px] flex-1"
           />
           <Button
-            size="sm"
+            className="shrink-0"
             disabled={!repoInput.trim() || addAwesomeMut.isPending}
             onClick={() => addAwesomeMut.mutate()}
           >

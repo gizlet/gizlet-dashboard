@@ -137,23 +137,21 @@ export function ModerationPage({ session }: { session: SessionInfo }) {
   });
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-bold tracking-tight">{t("mod.title")}</h1>
-          <p className="text-xs text-muted-foreground">{t("mod.subtitle")}</p>
+    <Tabs value={tab} onValueChange={setTab} className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-lg font-bold leading-snug tracking-tight">{t("mod.title")}</h1>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t("mod.subtitle")}</p>
         </div>
-        <div className="flex items-center gap-2">
-          <Tabs value={tab} onValueChange={setTab}>
-            <TabsList>
-              <TabsTrigger value="dmca">{t("mod.tab.dmca", { n: dmcaData?.takedowns.length ?? 0 })}</TabsTrigger>
-              <TabsTrigger value="comments">
-                {t("mod.tab.comments", { n: (commentsData?.comments ?? []).filter((c) => !c.deleted).length })}
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+        <div className="flex flex-wrap items-center gap-2">
+          <TabsList>
+            <TabsTrigger value="dmca">{t("mod.tab.dmca", { n: dmcaData?.takedowns.length ?? 0 })}</TabsTrigger>
+            <TabsTrigger value="comments">
+              {t("mod.tab.comments", { n: (commentsData?.comments ?? []).filter((c) => !c.deleted).length })}
+            </TabsTrigger>
+          </TabsList>
           {tab === "dmca" && (
-            <Button variant="default" size="sm" onClick={() => setNewTdOpen(true)}>
+            <Button variant="default" onClick={() => setNewTdOpen(true)}>
               <Plus className="h-3.5 w-3.5" />
               {t("mod.newTakedown")}
             </Button>
@@ -161,136 +159,134 @@ export function ModerationPage({ session }: { session: SessionInfo }) {
         </div>
       </div>
 
-      <Tabs value={tab} onValueChange={setTab}>
-        <TabsContent value="dmca">
-          <Table>
-            <thead>
+      <TabsContent value="dmca">
+        <Table>
+          <thead>
+            <tr>
+              <Th>{t("mod.col.repoOwner")}</Th>
+              <Th>{t("mod.col.kindRef")}</Th>
+              <Th>{t("mod.col.claimant")}</Th>
+              <Th>{t("mod.col.strikes")}</Th>
+              <Th>{t("common.status")}</Th>
+              <Th className="text-right">{t("common.action")}</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {(dmcaData?.takedowns ?? []).length === 0 ? (
               <tr>
-                <Th>{t("mod.col.repoOwner")}</Th>
-                <Th>{t("mod.col.kindRef")}</Th>
-                <Th>{t("mod.col.claimant")}</Th>
-                <Th>{t("mod.col.strikes")}</Th>
-                <Th>{t("common.status")}</Th>
-                <Th className="text-right">{t("common.action")}</Th>
+                <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+                  {t("mod.emptyTakedowns")}
+                </Td>
               </tr>
-            </thead>
-            <tbody>
-              {(dmcaData?.takedowns ?? []).length === 0 ? (
-                <tr>
-                  <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    {t("mod.emptyTakedowns")}
-                  </Td>
-                </tr>
-              ) : (
-                (dmcaData?.takedowns ?? []).map((td) => {
-                  const st = strikeByOwner.get(td.owner_key);
-                  const count = st?.strike_count ?? 0;
-                  return (
-                    <tr key={td.id}>
-                      <Td>
-                        <div className="font-mono font-medium">{td.repo}</div>
-                        <div className="font-mono text-[11px] text-muted-foreground">{td.owner_key}</div>
-                      </Td>
-                      <Td>
-                        <div className="flex items-center gap-1.5">
-                          <Badge variant={td.kind === "dmca" ? "destructive" : "warning"}>{tEnum("tdKind", td.kind)}</Badge>
-                          {td.reference && <code className="text-[11px]">{td.reference}</code>}
-                        </div>
-                        <div className="mt-0.5 text-[11px] text-muted-foreground">{formatDateTime(td.created_at)}</div>
-                      </Td>
-                      <Td>{td.claimant ?? "—"}</Td>
-                      <Td>
-                        <div className="flex items-center gap-2">
-                          <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className={`h-full rounded-full ${count >= 3 ? "bg-red-600" : "bg-amber-500"}`}
-                              style={{ width: `${Math.min(100, (count / 3) * 100)}%` }}
-                            />
-                          </div>
-                          <span className="tnum font-mono text-[11px]">{count}/3</span>
-                          {count >= 3 && <Badge variant="destructive">{t("mod.suspended")}</Badge>}
-                        </div>
-                      </Td>
-                      <Td>
-                        {td.reversed_at ? (
-                          <Badge variant="success">{t("mod.status.reversed")}</Badge>
-                        ) : (
-                          <Badge variant="warning">{t("mod.status.active", { vis: tEnum("vis", td.visibility) })}</Badge>
-                        )}
-                      </Td>
-                      <Td className="text-right">
-                        {!td.reversed_at && isAdmin ? (
-                          <Button size="sm" variant="outline" disabled={reverseTdMut.isPending} onClick={() => reverseTdMut.mutate(td.id)}>
-                            {t("mod.btn.reverse")}
-                          </Button>
-                        ) : (
-                          <span className="text-[11px] text-muted-foreground">
-                            {td.reversed_at ? t("mod.reversedLabel") : t("common.adminOnly")}
-                          </span>
-                        )}
-                      </Td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </Table>
-        </TabsContent>
-
-        <TabsContent value="comments" className="flex flex-col gap-3">
-          <Input
-            value={commentQ}
-            onChange={(e) => setCommentQ(e.target.value)}
-            placeholder={t("mod.comments.filterPlaceholder")}
-            className="max-w-sm"
-          />
-          <Table>
-            <thead>
-              <tr>
-                <Th>{t("mod.comments.col.authorRepo")}</Th>
-                <Th>{t("mod.comments.col.body")}</Th>
-                <Th>{t("mod.comments.col.posted")}</Th>
-                <Th className="text-right">{t("common.action")}</Th>
-              </tr>
-            </thead>
-            <tbody>
-              {(commentsData?.comments ?? []).length === 0 ? (
-                <tr>
-                  <Td colSpan={4} className="py-8 text-center text-muted-foreground">
-                    {t("mod.comments.empty")}
-                  </Td>
-                </tr>
-              ) : (
-                (commentsData?.comments ?? []).map((c) => (
-                  <tr key={c.id}>
+            ) : (
+              (dmcaData?.takedowns ?? []).map((td) => {
+                const st = strikeByOwner.get(td.owner_key);
+                const count = st?.strike_count ?? 0;
+                return (
+                  <tr key={td.id} className="hover:bg-muted/40">
                     <Td>
-                      <div className="font-medium">
-                        {c.author_name}{" "}
-                        {c.author_github ? <span className="font-mono text-[11px] text-muted-foreground">@{c.author_github}</span> : null}
+                      <div className="font-mono font-medium">{td.repo}</div>
+                      <div className="font-mono text-[11px] text-muted-foreground">{td.owner_key}</div>
+                    </Td>
+                    <Td>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant={td.kind === "dmca" ? "destructive" : "warning"}>{tEnum("tdKind", td.kind)}</Badge>
+                        {td.reference && <code className="text-[11px]">{td.reference}</code>}
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground">{c.repo}</div>
+                      <div className="mt-0.5 text-[11px] text-muted-foreground">{formatDateTime(td.created_at)}</div>
                     </Td>
-                    <Td className={c.deleted ? "italic text-muted-foreground" : "max-w-lg whitespace-pre-wrap"}>
-                      {c.deleted ? t("mod.comments.tombstone") : c.body}
+                    <Td>{td.claimant ?? "—"}</Td>
+                    <Td>
+                      <div className="flex items-center gap-2 whitespace-nowrap">
+                        <div className="h-1.5 w-20 overflow-hidden rounded-full bg-muted">
+                          <div
+                            className={`h-full rounded-full ${count >= 3 ? "bg-red-600" : "bg-amber-500"}`}
+                            style={{ width: `${Math.min(100, (count / 3) * 100)}%` }}
+                          />
+                        </div>
+                        <span className="tnum font-mono text-[11px]">{count}/3</span>
+                        {count >= 3 && <Badge variant="destructive">{t("mod.suspended")}</Badge>}
+                      </div>
                     </Td>
-                    <Td className="text-muted-foreground whitespace-nowrap">{formatRelative(c.created_at, locale)}</Td>
-                    <Td className="text-right">
-                      {c.deleted ? (
-                        <Badge>{t("mod.comments.deletedBadge")}</Badge>
+                    <Td className="whitespace-nowrap">
+                      {td.reversed_at ? (
+                        <Badge variant="success">{t("mod.status.reversed")}</Badge>
                       ) : (
-                        <Button size="sm" variant="destructive" disabled={delCommentMut.isPending} onClick={() => delCommentMut.mutate(c.id)}>
-                          <Trash2 className="h-3 w-3" />
-                          {t("common.delete")}
+                        <Badge variant="warning">{t("mod.status.active", { vis: tEnum("vis", td.visibility) })}</Badge>
+                      )}
+                    </Td>
+                    <Td className="whitespace-nowrap text-right">
+                      {!td.reversed_at && isAdmin ? (
+                        <Button size="sm" variant="outline" disabled={reverseTdMut.isPending} onClick={() => reverseTdMut.mutate(td.id)}>
+                          {t("mod.btn.reverse")}
                         </Button>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">
+                          {td.reversed_at ? t("mod.reversedLabel") : t("common.adminOnly")}
+                        </span>
                       )}
                     </Td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </Table>
-        </TabsContent>
-      </Tabs>
+                );
+              })
+            )}
+          </tbody>
+        </Table>
+      </TabsContent>
+
+      <TabsContent value="comments" className="flex flex-col gap-3.5">
+        <Input
+          value={commentQ}
+          onChange={(e) => setCommentQ(e.target.value)}
+          placeholder={t("mod.comments.filterPlaceholder")}
+          className="w-full sm:max-w-sm"
+        />
+        <Table>
+          <thead>
+            <tr>
+              <Th>{t("mod.comments.col.authorRepo")}</Th>
+              <Th>{t("mod.comments.col.body")}</Th>
+              <Th>{t("mod.comments.col.posted")}</Th>
+              <Th className="text-right">{t("common.action")}</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {(commentsData?.comments ?? []).length === 0 ? (
+              <tr>
+                <Td colSpan={4} className="py-8 text-center text-muted-foreground">
+                  {t("mod.comments.empty")}
+                </Td>
+              </tr>
+            ) : (
+              (commentsData?.comments ?? []).map((c) => (
+                <tr key={c.id} className="hover:bg-muted/40">
+                  <Td>
+                    <div className="font-medium">
+                      {c.author_name}{" "}
+                      {c.author_github ? <span className="font-mono text-[11px] text-muted-foreground">@{c.author_github}</span> : null}
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-foreground">{c.repo}</div>
+                  </Td>
+                  <Td className={c.deleted ? "italic text-muted-foreground" : "max-w-lg break-words whitespace-pre-wrap"}>
+                    {c.deleted ? t("mod.comments.tombstone") : c.body}
+                  </Td>
+                  <Td className="whitespace-nowrap text-muted-foreground">{formatRelative(c.created_at, locale)}</Td>
+                  <Td className="whitespace-nowrap text-right">
+                    {c.deleted ? (
+                      <Badge>{t("mod.comments.deletedBadge")}</Badge>
+                    ) : (
+                      <Button size="sm" variant="destructive" disabled={delCommentMut.isPending} onClick={() => delCommentMut.mutate(c.id)}>
+                        <Trash2 className="h-3 w-3" />
+                        {t("common.delete")}
+                      </Button>
+                    )}
+                  </Td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </Table>
+      </TabsContent>
 
       <Dialog open={newTdOpen} onOpenChange={setNewTdOpen}>
         <DialogContent>
@@ -302,15 +298,15 @@ export function ModerationPage({ session }: { session: SessionInfo }) {
             <code>infringer_strikes</code>
             {t("mod.dialog.descSuffix")}
           </DialogDescription>
-          <div className="mt-3 flex flex-col gap-2.5">
+          <div className="mt-4 flex flex-col gap-2.5">
             <Input value={tdRepo} onChange={(e) => setTdRepo(e.target.value)} className="font-mono" placeholder="github.com/owner/repo" />
-            <div className="grid grid-cols-2 gap-2">
-              <NativeSelect value={tdKind} onChange={(e) => setTdKind(e.target.value)}>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <NativeSelect value={tdKind} onChange={(e) => setTdKind(e.target.value)} className="w-full">
                 <option value="dmca">{tEnum("tdKind", "dmca")}</option>
                 <option value="policy">{tEnum("tdKind", "policy")}</option>
                 <option value="malware">{tEnum("tdKind", "malware")}</option>
               </NativeSelect>
-              <NativeSelect value={tdVis} onChange={(e) => setTdVis(e.target.value)}>
+              <NativeSelect value={tdVis} onChange={(e) => setTdVis(e.target.value)} className="w-full">
                 <option value="unpublished">{t("mod.dialog.visUnpublished")}</option>
                 {isAdmin && <option value="blocked">{t("mod.dialog.visBlocked")}</option>}
               </NativeSelect>
@@ -329,6 +325,6 @@ export function ModerationPage({ session }: { session: SessionInfo }) {
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </Tabs>
   );
 }

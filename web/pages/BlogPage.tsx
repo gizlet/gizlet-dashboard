@@ -467,45 +467,52 @@ export function BlogPage({ dark }: { dark: boolean }) {
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-bold tracking-tight">{t("blog.title")}</h1>
-          <p className="text-xs text-muted-foreground">
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-lg font-bold leading-snug tracking-tight">{t("blog.title")}</h1>
+          <p className="text-xs leading-relaxed text-muted-foreground">
             {t("blog.subtitlePrefix")}
             <code>en / zh-CN / zh-TW / ja</code>
             {t("blog.subtitleSuffix")}
           </p>
         </div>
-        <Button variant="default" size="sm" onClick={() => setSelectedId("new")}>
+        <Button variant="default" className="shrink-0" onClick={() => setSelectedId("new")}>
           <Plus className="h-3.5 w-3.5" />
           {t("blog.newPost")}
         </Button>
       </div>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[290px_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[296px_minmax(0,1fr)]">
         {/* Left Sidebar: Pinned + All Posts */}
-        <div className="flex flex-col gap-3">
-          <Card>
+        <div className="flex flex-col gap-4">
+          <Card className="overflow-hidden">
             <CardHeader>
               <CardTitle>{t("blog.pinnedOverview", { n: featuredIds.length })}</CardTitle>
             </CardHeader>
             <div className="divide-y divide-border">
               {featuredIds.length === 0 ? (
-                <div className="px-3 py-4 text-center text-xs text-muted-foreground">{t("blog.noPinned")}</div>
+                <div className="px-4 py-5 text-center text-xs text-muted-foreground">{t("blog.noPinned")}</div>
               ) : (
                 featuredIds.map((pid, idx) => {
                   const p = posts.find((x) => x.id === pid);
                   return (
-                    <div key={pid} className="flex items-center justify-between gap-1 px-3 py-2 text-xs">
-                      <span className="truncate font-medium">{p?.title ?? `#${pid}`}</span>
-                      <div className="flex shrink-0 items-center">
-                        <Button size="icon" variant="ghost" disabled={idx === 0} onClick={() => movePin(idx, -1)}>
+                    <div key={pid} className="flex items-center justify-between gap-2 px-4 py-2 text-xs">
+                      <span className="min-w-0 truncate font-medium">{p?.title ?? `#${pid}`}</span>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7"
+                          disabled={idx === 0}
+                          onClick={() => movePin(idx, -1)}
+                        >
                           <ArrowUp className="h-3 w-3" />
                         </Button>
                         <Button
                           size="icon"
                           variant="ghost"
+                          className="h-7 w-7"
                           disabled={idx === featuredIds.length - 1}
                           onClick={() => movePin(idx, 1)}
                         >
@@ -522,34 +529,37 @@ export function BlogPage({ dark }: { dark: boolean }) {
             </div>
           </Card>
 
-          <Card>
+          <Card className="overflow-hidden">
             <CardHeader>
               <CardTitle>{t("blog.allPosts", { n: posts.length })}</CardTitle>
             </CardHeader>
             <div className="max-h-[540px] divide-y divide-border overflow-y-auto">
               {isLoading ? (
-                <div className="py-6 text-center text-xs text-muted-foreground">{t("blog.loadingPosts")}</div>
+                <div className="px-4 py-6 text-center text-xs text-muted-foreground">{t("blog.loadingPosts")}</div>
               ) : (
                 posts.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => setSelectedId(p.id)}
-                    className={`flex w-full cursor-pointer flex-col gap-1 px-3 py-2.5 text-left text-xs transition-colors hover:bg-muted/60 ${
+                    className={`flex w-full cursor-pointer flex-col gap-1 px-4 py-3 text-left text-xs transition-colors hover:bg-muted/60 ${
                       selectedId === p.id ? "bg-accent" : ""
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-semibold">{p.title}</span>
-                      <Badge variant={p.state === "published" ? "success" : p.state === "changed" ? "warning" : "info"}>
+                      <span className="min-w-0 truncate font-semibold">{p.title}</span>
+                      <Badge
+                        variant={p.state === "published" ? "success" : p.state === "changed" ? "warning" : "info"}
+                        className="shrink-0"
+                      >
                         {tEnum("blogState", p.state)}
                       </Badge>
                     </div>
-                    <div className="flex items-center justify-between font-mono text-[10.5px] text-muted-foreground">
-                      <span className="truncate">
+                    <div className="flex items-center justify-between gap-2 font-mono text-[10.5px] text-muted-foreground">
+                      <span className="min-w-0 truncate">
                         {tEnum("blogCat", p.category)} · /blog/{p.slug}
                       </span>
-                      <span>{formatRelative(p.updated_at, uiLocale)}</span>
+                      <span className="shrink-0">{formatRelative(p.updated_at, uiLocale)}</span>
                     </div>
                   </button>
                 ))
@@ -559,23 +569,27 @@ export function BlogPage({ dark }: { dark: boolean }) {
         </div>
 
         {/* Right Workspace: Editor */}
-        <Card>
-          <CardHeader className="flex-wrap">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
+        <Card className="min-w-0">
+          <CardHeader>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="truncate">
                   {selectedId === "new" ? t("blog.newBlogPost") : fullPost?.title ?? t("blog.selectPost")}
                 </CardTitle>
                 {typeof selectedId === "number" && (
-                  <Badge className="font-mono">{t("blog.revBadge", { n: revision })}</Badge>
+                  <Badge className="shrink-0 font-mono">{t("blog.revBadge", { n: revision })}</Badge>
                 )}
-                {isDirty && <Badge variant="warning">{t("blog.unsavedBadge")}</Badge>}
+                {isDirty && (
+                  <Badge variant="warning" className="shrink-0">
+                    {t("blog.unsavedBadge")}
+                  </Badge>
+                )}
               </div>
-              <CardDescription className="font-mono">
+              <CardDescription className="truncate font-mono">
                 {slug ? `https://gizlet.io/blog/${slug}` : t("blog.unsavedDraft")} · {format}
               </CardDescription>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
               {typeof selectedId === "number" && (
                 <Button size="sm" variant="outline" onClick={() => togglePin(selectedId)}>
                   <Pin className="h-3 w-3" />
@@ -621,9 +635,9 @@ export function BlogPage({ dark }: { dark: boolean }) {
             </div>
           </CardHeader>
 
-          <CardContent className="flex flex-col gap-3">
+          <CardContent className="flex flex-col gap-3.5">
             {staleConflict && (
-              <div className="flex items-center justify-between rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
                 <span>{t("blog.staleConflict")}</span>
                 <Button
                   size="sm"
@@ -640,14 +654,14 @@ export function BlogPage({ dark }: { dark: boolean }) {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-              <div className="flex flex-col gap-1">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 2xl:grid-cols-4">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.slug")}</label>
                 <Input value={slug} onChange={(e) => setSlug(e.target.value)} className="font-mono" placeholder="my-post-slug" />
               </div>
-              <div className="flex flex-col gap-1">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.category")}</label>
-                <NativeSelect value={category} onChange={(e) => setCategory(e.target.value)}>
+                <NativeSelect value={category} onChange={(e) => setCategory(e.target.value)} className="w-full">
                   {CATEGORIES.map((cat) => (
                     <option key={cat} value={cat}>
                       {tEnum("blogCat", cat)}
@@ -655,16 +669,24 @@ export function BlogPage({ dark }: { dark: boolean }) {
                   ))}
                 </NativeSelect>
               </div>
-              <div className="flex flex-col gap-1">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.format")}</label>
-                <NativeSelect value={format} onChange={(e) => setFormat(e.target.value as "markdown" | "html")}>
+                <NativeSelect
+                  value={format}
+                  onChange={(e) => setFormat(e.target.value as "markdown" | "html")}
+                  className="w-full"
+                >
                   <option value="markdown">{t("blog.field.formatMarkdown")}</option>
                   <option value="html">{t("blog.field.formatHtml")}</option>
                 </NativeSelect>
               </div>
-              <div className="flex flex-col gap-1">
+              <div className="flex min-w-0 flex-col gap-1.5">
                 <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.sourceLocale")}</label>
-                <NativeSelect value={sourceLocale} onChange={(e) => setSourceLocale(e.target.value as Locale)}>
+                <NativeSelect
+                  value={sourceLocale}
+                  onChange={(e) => setSourceLocale(e.target.value as Locale)}
+                  className="w-full"
+                >
                   {LOCALES.map((loc) => (
                     <option key={loc} value={loc}>
                       {loc}
@@ -674,14 +696,14 @@ export function BlogPage({ dark }: { dark: boolean }) {
               </div>
             </div>
 
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-1.5">
               <label className="text-[11px] font-medium text-muted-foreground">{t("blog.field.tags")}</label>
               <Input value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="os, release, raylib" />
             </div>
 
             {/* Locale + Write/Preview switcher */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-              <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-border pt-3.5">
+              <div className="inline-flex max-w-full overflow-x-auto rounded-md border border-border bg-muted p-0.5">
                 {LOCALES.map((loc) => {
                   const filled = Boolean(copies[loc].title.trim());
                   return (
@@ -689,7 +711,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                       key={loc}
                       type="button"
                       onClick={() => setActiveLocale(loc)}
-                      className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
+                      className={`h-7 cursor-pointer whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors ${
                         activeLocale === loc
                           ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground"
@@ -701,18 +723,18 @@ export function BlogPage({ dark }: { dark: boolean }) {
                 })}
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
-                <Button size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                <Button variant="outline" onClick={() => fileInputRef.current?.click()}>
                   <ImagePlus className="h-3.5 w-3.5" />
                   {t("blog.uploadImage")}
                 </Button>
-                <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                <div className="inline-flex h-8 items-center rounded-md border border-border bg-muted p-0.5">
                   <button
                     type="button"
                     onClick={() => setMode("write")}
-                    className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
-                      mode === "write" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                    className={`h-full cursor-pointer whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors ${
+                      mode === "write" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
                     {t("blog.mode.write")}
@@ -720,8 +742,8 @@ export function BlogPage({ dark }: { dark: boolean }) {
                   <button
                     type="button"
                     onClick={() => setMode("preview")}
-                    className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
-                      mode === "preview" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                    className={`h-full cursor-pointer whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors ${
+                      mode === "preview" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
                     {t("blog.mode.preview")}
@@ -730,7 +752,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <Input
                 value={currentCopy.title}
                 onChange={(e) => updateCurrentCopy({ title: e.target.value })}
@@ -754,7 +776,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
               />
             ) : format === "html" ? (
               <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <Badge variant="info">{t("blog.previewBadge")}</Badge>
                   <span className="font-mono">/blog-frame/preview</span>
                 </div>
@@ -767,7 +789,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
             ) : (
               <div
                 ref={previewContainerRef}
-                className="blog-prose min-h-[260px] rounded-md border border-border bg-sidebar p-4 text-sm"
+                className="blog-prose min-h-[260px] rounded-md border border-border bg-sidebar p-5 text-sm"
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
             )}

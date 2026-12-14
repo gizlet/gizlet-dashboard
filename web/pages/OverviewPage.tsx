@@ -82,11 +82,11 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
   const rangeLabel = t(`overview.range.${range}`);
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-bold tracking-tight">{t("overview.title")}</h1>
-          <p className="text-xs text-muted-foreground">
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-lg font-bold leading-snug tracking-tight">{t("overview.title")}</h1>
+          <p className="text-xs leading-relaxed text-muted-foreground">
             {t("overview.subtitlePrefix")}
             <code>gizlet</code>
             {t("overview.subtitleMid1")}
@@ -96,13 +96,13 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
             {t("overview.subtitleSuffix")}
           </p>
         </div>
-        <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
+        <div className="inline-flex shrink-0 rounded-md border border-border bg-muted p-0.5">
           {(["7d", "30d", "90d"] as const).map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => setRange(r)}
-              className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
+              className={`h-7 cursor-pointer whitespace-nowrap rounded-sm px-2.5 text-xs font-medium transition-colors ${
                 range === r ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -113,17 +113,19 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
       </div>
 
       {/* KPI Cards */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {data?.gizlets && (
           <>
             <Card>
               <CardContent className="p-4">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t("overview.kpi.indexedGizlets")}</span>
-                  <Badge variant="success">{t("overview.kpi.listed", { n: data.gizlets.listed })}</Badge>
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span className="truncate">{t("overview.kpi.indexedGizlets")}</span>
+                  <Badge variant="success" className="shrink-0">
+                    {t("overview.kpi.listed", { n: data.gizlets.listed })}
+                  </Badge>
                 </div>
                 <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.gizlets.total.toLocaleString()}</div>
-                <div className="mt-1 text-[11px] text-muted-foreground">
+                <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
                   {t("overview.kpi.gizletsSub", {
                     published: data.gizlets.published,
                     runtimes: data.gizlets.runtimes,
@@ -134,14 +136,14 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
             </Card>
             <Card>
               <CardContent className="p-4">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t("overview.kpi.awaitingReview")}</span>
-                  <Badge variant={data.gizlets.awaiting_review ? "warning" : "success"}>
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                  <span className="truncate">{t("overview.kpi.awaitingReview")}</span>
+                  <Badge variant={data.gizlets.awaiting_review ? "warning" : "success"} className="shrink-0">
                     {t("overview.kpi.queue", { n: data.gizlets.awaiting_review })}
                   </Badge>
                 </div>
                 <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.gizlets.awaiting_review}</div>
-                <div className="mt-1 text-[11px] text-muted-foreground">{t("overview.kpi.awaitingSub")}</div>
+                <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">{t("overview.kpi.awaitingSub")}</div>
               </CardContent>
             </Card>
           </>
@@ -149,12 +151,14 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
         {data?.accounts && (
           <Card>
             <CardContent className="p-4">
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{t("overview.kpi.registeredAccounts")}</span>
-                <Badge variant="info">{t("overview.kpi.activeDev", { n: data.accounts.active_devices })}</Badge>
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="truncate">{t("overview.kpi.registeredAccounts")}</span>
+                <Badge variant="info" className="shrink-0">
+                  {t("overview.kpi.activeDev", { n: data.accounts.active_devices })}
+                </Badge>
               </div>
               <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.accounts.users.toLocaleString()}</div>
-              <div className="mt-1 text-[11px] text-muted-foreground">
+              <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
                 {t("overview.kpi.cloudProfiles", { n: data.accounts.cloud_profiles })}
               </div>
             </CardContent>
@@ -163,12 +167,14 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
         {data?.blog && (
           <Card>
             <CardContent className="p-4">
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>{t("overview.kpi.blogPosts")}</span>
-                <Badge variant="violet">{t("overview.kpi.live", { n: data.blog.published })}</Badge>
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="truncate">{t("overview.kpi.blogPosts")}</span>
+                <Badge variant="violet" className="shrink-0">
+                  {t("overview.kpi.live", { n: data.blog.published })}
+                </Badge>
               </div>
               <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.blog.total}</div>
-              <div className="mt-1 text-[11px] text-muted-foreground">
+              <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
                 {t("overview.kpi.blogSub", { drafts: data.blog.drafts, changed: data.blog.changed })}
               </div>
             </CardContent>
@@ -177,24 +183,24 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
       </div>
 
       {/* Chart + Probes */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
         {session.abilities.gizlets && (
-          <Card className="lg:col-span-2">
+          <Card className="xl:col-span-2">
             <CardHeader>
-              <div>
+              <div className="min-w-0">
                 <CardTitle>{t("overview.chart.title", { range: rangeLabel })}</CardTitle>
                 <CardDescription>{t("overview.chart.desc")}</CardDescription>
               </div>
-              <Badge className="font-mono">DB.fame_events</Badge>
+              <Badge className="shrink-0 font-mono">DB.fame_events</Badge>
             </CardHeader>
-            <CardContent className="h-56 pt-4">
+            <CardContent className="h-60 pt-4">
               {isLoading ? (
                 <div className="grid h-full place-items-center text-xs text-muted-foreground">
                   {t("overview.chart.loading")}
                 </div>
               ) : (
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={data?.trend ?? []} margin={{ top: 6, right: 8, left: -16, bottom: 0 }}>
+                  <AreaChart data={data?.trend ?? []} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
                     <defs>
                       <linearGradient id="eventsGrad" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="currentColor" stopOpacity={0.22} />
@@ -203,7 +209,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                     </defs>
                     <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
                     <XAxis dataKey="day" tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} tickFormatter={(v: string) => v.slice(5)} />
-                    <YAxis tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} allowDecimals={false} />
+                    <YAxis width={36} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} allowDecimals={false} />
                     <Tooltip
                       contentStyle={{
                         backgroundColor: "var(--popover)",
@@ -235,30 +241,32 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
           </Card>
         )}
 
-        <Card className={session.abilities.gizlets ? "" : "lg:col-span-3"}>
+        <Card className={session.abilities.gizlets ? "" : "xl:col-span-3"}>
           <CardHeader>
-            <div>
+            <div className="min-w-0">
               <CardTitle>{t("overview.probes.title")}</CardTitle>
               <CardDescription>{t("overview.probes.desc")}</CardDescription>
             </div>
-            <Badge variant="success">{t("overview.probes.directCf")}</Badge>
+            <Badge variant="success" className="shrink-0">
+              {t("overview.probes.directCf")}
+            </Badge>
           </CardHeader>
           <CardContent className="flex flex-col gap-3.5">
             {(data?.probes ?? []).map((p) => (
               <div key={p.host}>
-                <div className="mb-1 flex items-center justify-between text-xs">
-                  <span className="font-mono font-semibold">{p.host}</span>
-                  <span className="tnum text-[11px] text-muted-foreground">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                  <span className="truncate font-mono font-semibold">{p.host}</span>
+                  <span className="tnum shrink-0 text-[11px] text-muted-foreground">
                     {p.uptime_pct !== null ? `${p.uptime_pct}%` : t("common.noData")}
                     {p.avg_latency_ms !== null ? ` · ${p.avg_latency_ms}ms` : ""}
                   </span>
                 </div>
-                <div className="flex h-5 gap-0.5">
+                <div className="grid h-5 grid-cols-24 gap-0.5">
                   {p.hours.map((h) => (
                     <span
                       key={h.hour}
                       title={`${h.hour.slice(0, 16)}Z · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
-                      className={`flex-1 rounded-[2px] ${
+                      className={`rounded-[2px] ${
                         h.status === "ok"
                           ? "bg-emerald-500/90"
                           : h.status === "partial"
@@ -272,7 +280,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                 </div>
               </div>
             ))}
-            <div className="border-t border-border pt-2.5 text-[11px] text-muted-foreground">
+            <div className="border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
               {t("overview.probes.notePrefix")}
               <code>dashboard.gizlet.io</code>
               {t("overview.probes.noteMid")}
@@ -287,16 +295,16 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
       {editorOnly ? (
         <Card>
           <CardHeader>
-            <div>
+            <div className="min-w-0">
               <CardTitle>{t("overview.recentBlog.title")}</CardTitle>
               <CardDescription>{t("overview.recentBlog.desc")}</CardDescription>
             </div>
-            <Button variant="default" size="sm" onClick={() => navigate("/blog")}>
+            <Button variant="default" size="sm" className="shrink-0" onClick={() => navigate("/blog")}>
               {t("overview.recentBlog.openCms")}
             </Button>
           </CardHeader>
           <CardContent className="p-0">
-            <Table className="border-0 rounded-none">
+            <Table embedded>
               <thead>
                 <tr>
                   <Th>{t("overview.recentBlog.col.post")}</Th>
@@ -324,7 +332,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                         {tEnum("blogState", p.state)}
                       </Badge>
                     </Td>
-                    <Td className="text-muted-foreground">{formatRelative(p.updated_at, locale)}</Td>
+                    <Td className="whitespace-nowrap text-muted-foreground">{formatRelative(p.updated_at, locale)}</Td>
                   </tr>
                 ))}
               </tbody>
@@ -335,19 +343,19 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
         session.abilities.gizlets && (
           <Card>
             <CardHeader>
-              <div>
+              <div className="min-w-0">
                 <CardTitle>{t("overview.awaiting.title")}</CardTitle>
                 <CardDescription>{t("overview.awaiting.desc")}</CardDescription>
               </div>
-              <Button variant="outline" size="sm" onClick={() => navigate("/gizlets")}>
+              <Button variant="outline" size="sm" className="shrink-0" onClick={() => navigate("/gizlets")}>
                 {t("overview.awaiting.allGizlets")}
               </Button>
             </CardHeader>
             <CardContent className="p-0">
               {(data?.awaiting ?? []).length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted-foreground">{t("overview.awaiting.empty")}</div>
+                <div className="px-4 py-8 text-center text-xs text-muted-foreground">{t("overview.awaiting.empty")}</div>
               ) : (
-                <Table className="border-0 rounded-none">
+                <Table embedded>
                   <thead>
                     <tr>
                       <Th>{t("overview.awaiting.col.gizlet")}</Th>
@@ -367,7 +375,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                         <Td>
                           <Badge>{tEnum("source", g.source)}</Badge>
                         </Td>
-                        <Td className="font-mono">{g.version ? `v${g.version}` : "—"}</Td>
+                        <Td className="whitespace-nowrap font-mono">{g.version ? `v${g.version}` : "—"}</Td>
                         <Td>
                           {g.warnings.length ? (
                             <Badge variant="warning">{g.warnings.join(", ")}</Badge>
@@ -375,7 +383,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                             <Badge variant="success">{t("overview.awaiting.zeroWarnings")}</Badge>
                           )}
                         </Td>
-                        <Td className="text-right whitespace-nowrap">
+                        <Td className="whitespace-nowrap text-right">
                           <div className="inline-flex gap-1.5">
                             <Button
                               size="sm"

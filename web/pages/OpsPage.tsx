@@ -113,10 +113,10 @@ export function OpsPage({ session }: { session: SessionInfo }) {
   const rangeTo = auditOffset + auditCount;
 
   return (
-    <div className="flex flex-col gap-4">
-      <div>
-        <h1 className="text-lg font-bold tracking-tight">{t("ops.title")}</h1>
-        <p className="text-xs text-muted-foreground">
+    <div className="flex flex-col gap-5">
+      <div className="space-y-1">
+        <h1 className="text-lg font-bold leading-snug tracking-tight">{t("ops.title")}</h1>
+        <p className="text-xs leading-relaxed text-muted-foreground">
           {canSeeHealth ? t("ops.subtitleHealth") : t("ops.subtitleAuditOnly")}
         </p>
       </div>
@@ -135,14 +135,18 @@ export function OpsPage({ session }: { session: SessionInfo }) {
               <div className="py-8 text-center text-xs text-muted-foreground">{t("ops.health.loading")}</div>
             ) : (
               <>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                   <Card>
-                    <CardHeader>
-                      <CardTitle>{t("ops.health.osStable")}</CardTitle>
-                      {healthData?.releases.os.stable?.signed && <Badge variant="success">{t("ops.health.signed")}</Badge>}
+                    <CardHeader className="flex-nowrap items-center gap-2">
+                      <CardTitle className="truncate">{t("ops.health.osStable")}</CardTitle>
+                      {healthData?.releases.os.stable?.signed && (
+                        <Badge variant="success" className="shrink-0">
+                          {t("ops.health.signed")}
+                        </Badge>
+                      )}
                     </CardHeader>
                     <CardContent>
-                      <div className="font-mono text-base font-bold">
+                      <div className="truncate font-mono text-base font-bold">
                         {healthData?.releases.os.stable?.tag ?? "—"}
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
@@ -152,12 +156,16 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                   </Card>
 
                   <Card>
-                    <CardHeader>
-                      <CardTitle>{t("ops.health.osDev")}</CardTitle>
-                      {healthData?.releases.os.dev?.signed && <Badge variant="info">{t("ops.health.signed")}</Badge>}
+                    <CardHeader className="flex-nowrap items-center gap-2">
+                      <CardTitle className="truncate">{t("ops.health.osDev")}</CardTitle>
+                      {healthData?.releases.os.dev?.signed && (
+                        <Badge variant="info" className="shrink-0">
+                          {t("ops.health.signed")}
+                        </Badge>
+                      )}
                     </CardHeader>
                     <CardContent>
-                      <div className="font-mono text-base font-bold">{healthData?.releases.os.dev?.tag ?? "—"}</div>
+                      <div className="truncate font-mono text-base font-bold">{healthData?.releases.os.dev?.tag ?? "—"}</div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
                         {formatRelative(healthData?.releases.os.dev?.uploaded_at, locale)}
                       </div>
@@ -165,12 +173,16 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                   </Card>
 
                   <Card>
-                    <CardHeader>
-                      <CardTitle>{t("ops.health.macos")}</CardTitle>
-                      {healthData?.releases.macos?.signed && <Badge variant="success">{t("ops.health.signed")}</Badge>}
+                    <CardHeader className="flex-nowrap items-center gap-2">
+                      <CardTitle className="truncate">{t("ops.health.macos")}</CardTitle>
+                      {healthData?.releases.macos?.signed && (
+                        <Badge variant="success" className="shrink-0">
+                          {t("ops.health.signed")}
+                        </Badge>
+                      )}
                     </CardHeader>
                     <CardContent>
-                      <div className="font-mono text-base font-bold">{healthData?.releases.macos?.tag ?? "—"}</div>
+                      <div className="truncate font-mono text-base font-bold">{healthData?.releases.macos?.tag ?? "—"}</div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
                         {formatRelative(healthData?.releases.macos?.uploaded_at, locale)}
                       </div>
@@ -178,12 +190,16 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                   </Card>
 
                   <Card>
-                    <CardHeader>
-                      <CardTitle>{t("ops.health.windows")}</CardTitle>
-                      {healthData?.releases.windows?.signed && <Badge variant="success">{t("ops.health.signed")}</Badge>}
+                    <CardHeader className="flex-nowrap items-center gap-2">
+                      <CardTitle className="truncate">{t("ops.health.windows")}</CardTitle>
+                      {healthData?.releases.windows?.signed && (
+                        <Badge variant="success" className="shrink-0">
+                          {t("ops.health.signed")}
+                        </Badge>
+                      )}
                     </CardHeader>
                     <CardContent>
-                      <div className="font-mono text-base font-bold">
+                      <div className="truncate font-mono text-base font-bold">
                         {healthData?.releases.windows?.tag ?? healthData?.releases.windows?.version ?? "—"}
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
@@ -195,44 +211,48 @@ export function OpsPage({ session }: { session: SessionInfo }) {
 
                 <Card>
                   <CardHeader>
-                    <div>
+                    <div className="min-w-0">
                       <CardTitle>{t("ops.health.cleanupTitle")}</CardTitle>
                       <CardDescription>{t("ops.health.cleanupDesc")}</CardDescription>
                     </div>
-                    <Badge variant={healthData?.cloud_bucket.reachable ? "success" : "destructive"} dot>
+                    <Badge
+                      variant={healthData?.cloud_bucket.reachable ? "success" : "destructive"}
+                      dot
+                      className="shrink-0"
+                    >
                       {healthData?.cloud_bucket.reachable ? t("ops.health.r2Reachable") : t("ops.health.r2Unreachable")}
                     </Badge>
                   </CardHeader>
                   <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div className="rounded-md border border-border bg-sidebar p-3">
+                    <div className="rounded-md border border-border bg-sidebar p-3.5">
                       <div className="text-[11px] text-muted-foreground">{t("ops.health.cloudTrash")}</div>
-                      <div className="mt-1 font-mono text-lg font-bold">
+                      <div className="tnum mt-1 font-mono text-lg font-bold">
                         {healthData?.cleanup.cloud_trash_count ?? 0}
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground">
+                      <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">
                         {formatBytes(healthData?.cleanup.cloud_trash_bytes ?? 0)}
                       </div>
                     </div>
-                    <div className="rounded-md border border-border bg-sidebar p-3">
+                    <div className="rounded-md border border-border bg-sidebar p-3.5">
                       <div className="text-[11px] text-muted-foreground">{t("ops.health.accountCleanup")}</div>
-                      <div className="mt-1 font-mono text-lg font-bold">
+                      <div className="tnum mt-1 font-mono text-lg font-bold">
                         {healthData?.cleanup.deletion_cleanup_count ?? 0}
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground">{t("ops.health.pendingPg")}</div>
+                      <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{t("ops.health.pendingPg")}</div>
                     </div>
-                    <div className="rounded-md border border-border bg-sidebar p-3">
+                    <div className="rounded-md border border-border bg-sidebar p-3.5">
                       <div className="text-[11px] text-muted-foreground">{t("ops.health.deletedGizlets")}</div>
-                      <div className="mt-1 font-mono text-lg font-bold">
+                      <div className="tnum mt-1 font-mono text-lg font-bold">
                         {healthData?.cleanup.deleted_gizlets_pending_purge ?? 0}
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground">{t("ops.health.awaitingCron")}</div>
+                      <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">{t("ops.health.awaitingCron")}</div>
                     </div>
                   </CardContent>
                 </Card>
 
                 <Card>
                   <CardHeader>
-                    <div>
+                    <div className="min-w-0">
                       <CardTitle>{t("ops.health.probesTitle")}</CardTitle>
                       <CardDescription>{t("ops.health.probesDesc")}</CardDescription>
                     </div>
@@ -241,13 +261,13 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                     {(healthData?.regions ?? []).map((r) => (
                       <div
                         key={`${r.host}-${r.country}`}
-                        className="flex flex-col gap-2 rounded-md border border-border bg-sidebar p-3"
+                        className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-sidebar p-3.5"
                       >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-mono font-semibold">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="truncate font-mono font-semibold">
                             {r.host} · {r.country}
                           </span>
-                          <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                          <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
                             <span>{r.avg_latency_ms !== null ? `${r.avg_latency_ms}ms` : "—"}</span>
                             <Badge
                               variant={
@@ -284,26 +304,26 @@ export function OpsPage({ session }: { session: SessionInfo }) {
           </TabsContent>
         )}
 
-        <TabsContent value="audit" className="flex flex-col gap-3">
+        <TabsContent value="audit" className="flex flex-col gap-3.5">
           <div className="flex flex-wrap items-center gap-2">
             {session.abilities.audit_all && (
               <Input
                 value={actorFilter}
                 onChange={(e) => setActorFilter(e.target.value)}
                 placeholder={t("ops.audit.filterActor")}
-                className="w-48"
+                className="w-full sm:w-48"
               />
             )}
             <Input
               value={actionFilter}
               onChange={(e) => setActionFilter(e.target.value)}
               placeholder={t("ops.audit.filterAction")}
-              className="w-44 font-mono"
+              className="w-full font-mono sm:w-44"
             />
             <NativeSelect
               value={targetTypeFilter}
               onChange={(e) => setTargetTypeFilter(e.target.value)}
-              className="w-36"
+              className="w-full sm:w-40"
             >
               <option value="">{t("ops.audit.allTargets")}</option>
               {TARGET_TYPES.map((target) => (
@@ -316,14 +336,14 @@ export function OpsPage({ session }: { session: SessionInfo }) {
               value={targetIdFilter}
               onChange={(e) => setTargetIdFilter(e.target.value)}
               placeholder={t("ops.audit.filterTargetId")}
-              className="w-44 font-mono"
+              className="w-full font-mono sm:w-44"
             />
           </div>
 
           <Table>
             <thead>
               <tr>
-                <Th className="w-8" />
+                <Th className="w-9 px-2.5" />
                 <Th>{t("common.time")}</Th>
                 <Th>{t("ops.audit.col.actor")}</Th>
                 <Th>{t("common.action")}</Th>
@@ -353,7 +373,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                         className="cursor-pointer hover:bg-muted/40"
                         onClick={() => setExpandedId(open ? null : row.id)}
                       >
-                        <Td className="text-muted-foreground">
+                        <Td className="w-9 px-2.5 text-muted-foreground">
                           {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                         </Td>
                         <Td className="whitespace-nowrap font-mono text-[11px] text-muted-foreground">
@@ -376,27 +396,27 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                       </tr>
                       {open && (
                         <tr>
-                          <Td colSpan={6} className="bg-sidebar p-3">
-                            <div className="mb-2 flex flex-wrap gap-3 font-mono text-[10.5px] text-muted-foreground">
+                          <Td colSpan={6} className="bg-sidebar p-4">
+                            <div className="mb-2.5 flex flex-wrap gap-3 font-mono text-[10.5px] text-muted-foreground">
                               <span>id: #{row.id}</span>
                               {row.actor_user_id && <span>user_id: {row.actor_user_id}</span>}
                               {row.ip && <span>ip: {row.ip}</span>}
-                              {row.user_agent && <span className="truncate">ua: {row.user_agent}</span>}
+                              {row.user_agent && <span className="max-w-full truncate">ua: {row.user_agent}</span>}
                             </div>
                             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                              <div>
+                              <div className="min-w-0">
                                 <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
                                   {t("ops.audit.before")}
                                 </div>
-                                <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
+                                <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px]">
                                   {row.before === null ? "null" : JSON.stringify(row.before, null, 2)}
                                 </pre>
                               </div>
-                              <div>
+                              <div className="min-w-0">
                                 <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
                                   {t("ops.audit.after")}
                                 </div>
-                                <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
+                                <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px]">
                                   {row.after === null ? "null" : JSON.stringify(row.after, null, 2)}
                                 </pre>
                               </div>
@@ -411,7 +431,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
             </tbody>
           </Table>
 
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span className="font-mono">
               {t("ops.audit.showing", {
                 from: rangeFrom,

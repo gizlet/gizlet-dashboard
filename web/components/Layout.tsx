@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Sun,
   Users,
+  X,
 } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { type I18nKey, LanguageSwitcher, useI18n } from "@/lib/i18n";
@@ -85,6 +86,7 @@ interface LayoutProps {
 
 export function Layout({ session, dark, onToggleDark, onSignedOut, children }: LayoutProps) {
   const [collapsed, setCollapsed] = React.useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [cmdOpen, setCmdOpen] = React.useState(false);
   const [cmdQuery, setCmdQuery] = React.useState("");
   const location = useLocation();
@@ -93,15 +95,21 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
   const { locale, t, tEnum } = useI18n();
 
   React.useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname]);
+
+  React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCmdOpen((open) => !open);
+      } else if (e.key === "Escape" && mobileNavOpen) {
+        setMobileNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [mobileNavOpen]);
 
   const { data: gizletSearch } = useQuery({
     queryKey: ["cmd-gizlets", cmdQuery],
@@ -147,151 +155,214 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
 
   const siteLink = locale === "zh-CN" ? `${session.site_origin}/?lang=zh-CN` : session.site_origin;
 
-  return (
-    <div className="flex min-h-screen bg-background text-foreground">
-      {/* Sidebar */}
-      <aside
+  const handleToggleSidebar = () => {
+    if (window.matchMedia("(min-width: 1024px)").matches) {
+      setCollapsed((c) => !c);
+    } else {
+      setMobileNavOpen((o) => !o);
+    }
+  };
+
+  const renderSidebarBody = (isCollapsed: boolean, showMobileClose: boolean) => (
+    <>
+      <div
         className={cn(
-          "flex shrink-0 flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150",
-          collapsed ? "w-14" : "w-60",
+          "flex h-12 shrink-0 items-center border-b border-sidebar-border",
+          isCollapsed ? "justify-center px-0" : "justify-between gap-2.5 px-3.5",
         )}
       >
-        <div className="flex h-12 items-center gap-2.5 border-b border-sidebar-border px-3">
+        <div className="flex min-w-0 items-center gap-2.5">
           <div className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-primary font-mono text-xs font-bold text-primary-foreground">
             G
           </div>
-          {!collapsed && (
+          {!isCollapsed && (
             <div className="min-w-0">
               <div className="truncate text-[13px] font-semibold leading-tight text-foreground">{t("app.name")}</div>
               <div className="truncate font-mono text-[10.5px] text-muted-foreground">dashboard.gizlet.io</div>
             </div>
           )}
         </div>
-
-        <div className="px-2.5 pt-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              setCmdQuery("");
-              setCmdOpen(true);
-            }}
-            className={cn(
-              "flex h-8 w-full cursor-pointer items-center justify-between rounded-md border border-border bg-background px-2 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground",
-              collapsed && "justify-center px-0",
-            )}
-            title={t("layout.quickJumpTitle")}
+        {showMobileClose && (
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label={t("common.close")}
+            className="shrink-0"
           >
-            <span className="flex items-center gap-1.5">
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              {!collapsed && <span>{t("layout.quickJump")}</span>}
-            </span>
-            {!collapsed && (
-              <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">⌘K</kbd>
-            )}
-          </button>
-        </div>
+            <X className="h-4 w-4" />
+          </Button>
+        )}
+      </div>
 
-        <nav className="flex flex-1 flex-col gap-3 overflow-y-auto px-2 py-3" aria-label={t("nav.aria")}>
-          {NAV_GROUPS.map((group) => {
-            const items = group.items.filter((i) => i.visible(session));
-            if (!items.length) return null;
-            const groupLabel = t(group.labelKey);
-            return (
-              <div key={group.labelKey}>
-                {!collapsed && (
-                  <div className="px-2 pb-1 text-[11px] font-medium text-muted-foreground">{groupLabel}</div>
-                )}
-                <div className="flex flex-col gap-0.5">
-                  {items.map((item) => {
-                    const active = location.pathname === item.to;
-                    const Icon = item.icon;
-                    const label = t(item.labelKey);
-                    return (
-                      <button
-                        key={item.to}
-                        type="button"
-                        onClick={() => navigate(item.to)}
-                        title={collapsed ? label : undefined}
-                        className={cn(
-                          "flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-[12.5px] font-medium transition-colors",
-                          active
-                            ? "bg-accent font-semibold text-foreground"
-                            : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                          collapsed && "justify-center px-0",
-                        )}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        {!collapsed && <span className="truncate">{label}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </nav>
+      <div className={cn("shrink-0 pt-3", isCollapsed ? "px-2" : "px-3")}>
+        <button
+          type="button"
+          onClick={() => {
+            setMobileNavOpen(false);
+            setCmdQuery("");
+            setCmdOpen(true);
+          }}
+          className={cn(
+            "flex h-8 w-full cursor-pointer items-center justify-between rounded-md border border-border bg-background px-2.5 text-xs text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground",
+            isCollapsed && "justify-center px-0",
+          )}
+          title={t("layout.quickJumpTitle")}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Search className="h-3.5 w-3.5 shrink-0" />
+            {!isCollapsed && <span className="truncate">{t("layout.quickJump")}</span>}
+          </span>
+          {!isCollapsed && (
+            <kbd className="shrink-0 rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px] leading-none">
+              ⌘K
+            </kbd>
+          )}
+        </button>
+      </div>
 
-        <div className="flex items-center gap-2 border-t border-sidebar-border p-2.5">
-          <div className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground">
-            {initials}
-          </div>
-          {!collapsed && (
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="truncate text-xs font-semibold text-foreground">
-                  {session.user?.name ?? t("common.operator")}
-                </span>
-                <Badge variant="success" className="px-1.5 py-0 text-[10px]">
-                  {tEnum("role", session.roles[0] ?? "staff")}
-                </Badge>
-              </div>
-              <div className="truncate font-mono text-[10.5px] text-muted-foreground">
-                {session.user?.email ?? session.actor_type}
+      <nav
+        className={cn("flex flex-1 flex-col gap-3.5 overflow-y-auto py-3", isCollapsed ? "px-2" : "px-2.5")}
+        aria-label={t("nav.aria")}
+      >
+        {NAV_GROUPS.map((group) => {
+          const items = group.items.filter((i) => i.visible(session));
+          if (!items.length) return null;
+          const groupLabel = t(group.labelKey);
+          return (
+            <div key={group.labelKey}>
+              {!isCollapsed && (
+                <div className="px-2 pb-1.5 text-[11px] font-medium text-muted-foreground">{groupLabel}</div>
+              )}
+              <div className="flex flex-col gap-0.5">
+                {items.map((item) => {
+                  const active = location.pathname === item.to;
+                  const Icon = item.icon;
+                  const label = t(item.labelKey);
+                  return (
+                    <button
+                      key={item.to}
+                      type="button"
+                      onClick={() => {
+                        navigate(item.to);
+                        setMobileNavOpen(false);
+                      }}
+                      title={isCollapsed ? label : undefined}
+                      className={cn(
+                        "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-[12.5px] font-medium transition-colors",
+                        active
+                          ? "bg-accent font-semibold text-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                        isCollapsed && "justify-center px-0",
+                      )}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" />
+                      {!isCollapsed && <span className="truncate">{label}</span>}
+                    </button>
+                  );
+                })}
               </div>
             </div>
-          )}
-          {!collapsed && (
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={handleSignOut}
-              title={t("layout.signOut")}
-              aria-label={t("layout.signOut")}
-            >
-              <LogOut className="h-3.5 w-3.5" />
-            </Button>
-          )}
+          );
+        })}
+      </nav>
+
+      <div
+        className={cn(
+          "flex shrink-0 border-t border-sidebar-border",
+          isCollapsed ? "flex-col items-center gap-2 px-0 py-2.5" : "items-center gap-2.5 p-3",
+        )}
+      >
+        <div
+          title={isCollapsed ? `${session.user?.name ?? t("common.operator")} (${session.user?.email ?? session.actor_type})` : undefined}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-primary text-[11px] font-semibold text-primary-foreground"
+        >
+          {initials}
         </div>
+        {!isCollapsed && (
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate text-xs font-semibold text-foreground">
+                {session.user?.name ?? t("common.operator")}
+              </span>
+              <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
+                {tEnum("role", session.roles[0] ?? "staff")}
+              </Badge>
+            </div>
+            <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+              {session.user?.email ?? session.actor_type}
+            </div>
+          </div>
+        )}
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={handleSignOut}
+          title={t("layout.signOut")}
+          aria-label={t("layout.signOut")}
+          className="shrink-0"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="flex min-h-screen bg-background text-foreground">
+      {/* Desktop Sticky Sidebar */}
+      <aside
+        className={cn(
+          "hidden lg:sticky lg:top-0 lg:flex lg:h-screen lg:shrink-0 lg:flex-col border-r border-sidebar-border bg-sidebar transition-[width] duration-150",
+          collapsed ? "w-14" : "w-60",
+        )}
+      >
+        {renderSidebarBody(collapsed, false)}
       </aside>
+
+      {/* Mobile / Tablet Off-canvas Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden">
+          <div
+            className="fixed inset-0 bg-black/45 backdrop-blur-[1px]"
+            aria-hidden="true"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="fixed inset-y-0 left-0 z-50 flex w-64 max-w-[82vw] flex-col border-r border-sidebar-border bg-sidebar shadow-2xl">
+            {renderSidebarBody(false, true)}
+          </aside>
+        </div>
+      )}
 
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-12 items-center justify-between gap-3 border-b border-border bg-background/90 px-4 backdrop-blur-md">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <header className="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between gap-2 border-b border-border bg-background/90 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => setCollapsed((c) => !c)}
+              onClick={handleToggleSidebar}
               title={t("layout.toggleSidebar")}
               aria-label={t("layout.toggleSidebar")}
+              className="shrink-0"
             >
               <PanelLeft className="h-4 w-4" />
             </Button>
-            <div className="h-4 w-px bg-border" />
-            <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span>{t("app.brandShort")}</span>
-              <span>/</span>
-              <span className="font-semibold text-foreground">{currentTitle}</span>
+            <div className="h-4 w-px shrink-0 bg-border" />
+            <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+              <span className="hidden shrink-0 sm:inline">{t("app.brandShort")}</span>
+              <span className="hidden shrink-0 sm:inline">/</span>
+              <span className="truncate font-semibold text-foreground">{currentTitle}</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {(probeOverview?.probes ?? []).map((p) => (
               <Badge
                 key={p.host}
                 variant={p.uptime_pct === null ? "default" : p.uptime_pct >= 99 ? "success" : "warning"}
                 dot
-                className="hidden md:inline-flex font-mono"
+                className="hidden xl:inline-flex font-mono"
               >
                 {p.host} {p.uptime_pct !== null ? `${p.uptime_pct}%` : "—"}
               </Badge>
@@ -303,6 +374,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               onClick={onToggleDark}
               aria-label={t("layout.toggleTheme")}
               title={t("layout.toggleTheme")}
+              className="shrink-0"
             >
               {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </Button>
@@ -310,23 +382,25 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               href={siteLink}
               target="_blank"
               rel="noreferrer"
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-xs hover:bg-accent"
+              className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-xs transition-colors hover:bg-accent"
             >
-              <span>gizlet.io</span>
-              <ExternalLink className="h-3 w-3" />
+              <span className="hidden sm:inline">gizlet.io</span>
+              <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
         </header>
 
-        <main className="mx-auto flex w-full max-w-[1360px] flex-1 flex-col gap-5 p-5">{children}</main>
+        <main className="mx-auto flex w-full max-w-[1360px] flex-1 flex-col gap-6 px-4 py-5 sm:px-6 sm:py-6">
+          {children}
+        </main>
       </div>
 
       {/* Command Palette (⌘K) */}
       <Dialog open={cmdOpen} onOpenChange={setCmdOpen}>
-        <DialogContent className="p-0 overflow-hidden">
+        <DialogContent className="overflow-hidden p-0 sm:p-0">
           <DialogTitle className="sr-only">{t("layout.cmdTitle")}</DialogTitle>
-          <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
-            <Search className="h-4 w-4 text-muted-foreground" />
+          <div className="flex items-center gap-2 border-b border-border py-3 pl-4 pr-11">
+            <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
             <input
               autoFocus
               value={cmdQuery}
