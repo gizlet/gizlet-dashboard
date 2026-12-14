@@ -8,7 +8,6 @@ import {
   deleteGizlet,
   dlUrl,
   isRemoved,
-  markAwesome,
   parseJson,
   setVisibility,
   VISIBILITIES,
@@ -61,7 +60,6 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: string | nu
     reason: g.visibility_reason,
     publish: g.publish !== 0,
     marks,
-    awesome: marks.includes("awesome"),
     scanned: marks.includes("scanned"),
     score: g.score,
     flame: g.flame,
@@ -315,67 +313,33 @@ gizletRoutes.delete(`/api/v1/gizlets/${KEY}`, (c) =>
   }),
 );
 
-const setAwesomeHandler = (on: boolean) => (c: Parameters<typeof withStaff>[0]) =>
-  withStaff(c, { role: "curator", allowEmptyBody: true }, async (actor) => {
-    const r = parseKey(c.req.param("host") ?? "", c.req.param("owner") ?? "", c.req.param("repo") ?? "");
-    if (!r) return apiError(c, 404, "not_found", "invalid repository key");
-    const existing = await c.env.DB.prepare("SELECT repo, marks, score FROM gizlets WHERE repo = ?")
-      .bind(r.key)
-      .first<Pick<GizletRow, "repo" | "marks" | "score">>();
-    if (!existing) return apiError(c, 404, "not_found", "gizlet is not indexed");
-
-    let note: string | null = null;
-    if (on) {
-      const body = (await c.req.json().catch(() => null)) as { note?: unknown } | null;
-      if (body && typeof body.note === "string") note = body.note.trim().slice(0, 500) || null;
-    }
-
-    const result = await markAwesome(c.env, c.executionCtx, r.key, on, note, actorForFame(actor));
-    if (!result) return apiError(c, 404, "not_found", "gizlet is not indexed");
-
-    const fresh = (await c.env.DB.prepare("SELECT * FROM gizlets WHERE repo = ?").bind(r.key).first<GizletRow>())!;
-    await writeAudit(c.env, c.req.raw, actor, {
-      action: on ? "gizlet.awesome.set" : "gizlet.awesome.remove",
-      targetType: "gizlet",
-      targetId: r.key,
-      before: { marks: parseJson<string[]>(existing.marks, []), score: existing.score },
-      after: { marks: result.marks, score: result.score },
-      reason: note,
-    });
-
-    return c.json({ gizlet: gizletSummary(c.env, fresh) }, 200, { "cache-control": "no-store" });
-  });
-
-gizletRoutes.put(`/api/v1/gizlets/${KEY}/marks/awesome`, setAwesomeHandler(true));
-gizletRoutes.delete(`/api/v1/gizlets/${KEY}/marks/awesome`, setAwesomeHandler(false));
-
-// --- Store Featured (Awesome-marked listed gizlets ordered by gizlet.io unified default ranking) ---
+// --- Store Featured (Listed gizlets ordered directly by gizlet.io unified default ranking) ---
 
 const DEFAULT_RANK_SQL =
-  "(100.0 * g.flame / (g.flame + 200.0) + 30.0 / (1.0 + max(0.0, (?1 - g.created_at) / 86400000.0) / 7.0) + 8.0 / (1.0 + max(0.0, (?1 - g.updated_at) / 86400000.0) / 3.0))";
+  "(100.0 * max(0.0, CAST(g.flame AS REAL)) / (max(0.0, CAST(g.flame AS REAL)) + 200.0) + 30.0 / (1.0 + max(0.0, CAST(?1 - g.created_at AS REAL) / 86400000.0) / 7.0) + 8.0 / (1.0 + max(0.0, CAST(?1 - g.updated_at AS REAL) / 86400000.0) / 3.0))";
 
 gizletRoutes.get("/api/v1/featured", (c) =>
   withStaff(c, { role: "curator" }, async () => {
     const now = Date.now();
-    const { results: awesomeRows } = await c.env.DB.prepare(
-      `SELECT g.*, m.note AS awesome_note, m.created_at AS awesome_at,
-              ${DEFAULT_RANK_SQL} AS rank_score
-         FROM marks m
-         JOIN gizlets g ON g.repo = m.repo
-        WHERE m.mark = 'awesome' AND g.visibility = 'listed' AND g.kind != 'runtime'
+    const { results: rows } = await c.env.DB.prepare(
+      `SELECT g.*, ${DEFAULT_RANK_SQL} AS rank_score
+         FROM gizlets g
+        WHERE g.visibility = 'listed'
+          AND g.publish = 1
+          AND g.kind != 'runtime'
+          AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')
         ORDER BY rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
         LIMIT 60`,
     )
       .bind(now)
-      .all<GizletRow & { awesome_note: string | null; awesome_at: number; rank_score: number }>();
+      .all<GizletRow & { rank_score: number }>();
 
     return c.json(
       {
-        mode: "awesome",
-        gizlets: awesomeRows.map((g) => ({
+        mode: "default",
+        gizlets: rows.map((g) => ({
           ...gizletSummary(c.env, g),
-          awesome_note: g.awesome_note ?? null,
-          featured_at: new Date(g.awesome_at).toISOString(),
+          created_at: new Date(g.created_at).toISOString(),
           rank_score: Math.round(Number(g.rank_score ?? 0) * 100) / 100,
         })),
       },

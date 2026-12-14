@@ -131,7 +131,7 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
       `INSERT OR REPLACE INTO gizlets
         (repo, owner, name_repo, repository_id, app_id, name, description, kind, category, platform, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
        VALUES
-        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', 1, 1, '["awesome","scanned"]', 92, 4820, ?1, ?1, ?1),
+        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', 1, 1, '["scanned"]', 92, 4820, ?1, ?1, ?1),
         ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', 0, 1, '[]', 55, 215, ?1, ?1, ?1),
         ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', 0, 1, '[]', 48, 98, ?1, ?1, ?1),
         ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', 0, 1, '["scanned"]', 70, 0, ?1, ?1, ?1)`,
@@ -150,7 +150,6 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
         ('github.com/gizlet/overeaten', 'v1.4.2', 'overeaten-arm64.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'overeaten', 1024000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'github.com/gizlet/overeaten/v1.4.2/packages/r1/overeaten-arm64.gzl', 1),
         ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2)`,
     ),
-    c.env.DB.prepare(`INSERT OR IGNORE INTO marks (repo, mark, note, created_at) VALUES ('github.com/gizlet/overeaten', 'awesome', 'Seeded', ?)`).bind(now),
     c.env.DB.prepare(
       `INSERT OR REPLACE INTO comments (id, repo, parent_id, user_id, author_name, author_github, developer, body, created_at, deleted_at)
        VALUES (1, 'github.com/gizlet/overeaten', NULL, 'usr_player', 'Player One', 'player1', 0, 'Runs locked 60fps on R36MAX2!', ?, NULL)`,

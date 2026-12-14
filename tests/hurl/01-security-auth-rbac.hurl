@@ -191,28 +191,28 @@ HTTP 403
 [Asserts]
 jsonpath "$.error.code" == "invalid_origin"
 
-PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/marks/awesome
+POST {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/visibility
 Cookie: {{admin_cookie}}
 Origin: https://evil.example
 Content-Type: application/json
-{"note":"evil"}
+{"visibility":"listed"}
 HTTP 403
 [Asserts]
 jsonpath "$.error.code" == "invalid_origin"
 
-PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/marks/awesome
+POST {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/visibility
 Cookie: {{admin_cookie}}
 Content-Type: application/json
-{"note":"missing origin"}
+{"visibility":"listed"}
 HTTP 403
 [Asserts]
 jsonpath "$.error.code" == "invalid_origin"
 
-PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/marks/awesome
+POST {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/visibility
 Cookie: {{admin_cookie}}
 Origin: {{origin}}
 Content-Type: text/plain
-{"note":"wrong ct"}
+{"visibility":"listed"}
 HTTP 400
 
 # 5. RBAC Cross-Role Enforcement

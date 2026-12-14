@@ -38,13 +38,6 @@ HTTP 200
 jsonpath "$.gizlet.name" == "Overeaten"
 jsonpath "$.releases" count >= 1
 
-PUT {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/marks/awesome
-Cookie: {{admin_cookie}}
-Origin: {{origin}}
-Content-Type: application/json
-{"note":"Great pocket synth"}
-HTTP 200
-
 POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/visibility
 Cookie: {{admin_cookie}}
 Origin: {{origin}}
@@ -75,16 +68,15 @@ Cookie: {{admin_cookie}}
 Origin: {{origin}}
 HTTP 204
 
-# Awesome-driven Store Featured returns listed awesome gizlets in unified default rank order
+# Store Featured returns listed gizlets directly in unified default rank order
 GET {{base}}/api/v1/featured
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.mode" == "awesome"
+jsonpath "$.mode" == "default"
 jsonpath "$.gizlets" count == 2
 jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
 jsonpath "$.gizlets[1].repo" == "gizlet.io/kuro/pixel-synth"
-jsonpath "$.gizlets[1].awesome_note" == "Great pocket synth"
 jsonpath "$.gizlets[0].rank_score" > 0
 
 # 3. Releases & Malware Scan Override
@@ -380,11 +372,11 @@ jsonpath "$.releases.windows.signed" == true
 jsonpath "$.regions" count == 6
 
 # Admin sees full audit trail
-GET {{base}}/api/v1/audit-logs?action=gizlet.awesome.set
+GET {{base}}/api/v1/audit-logs?action=gizlet.visibility
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.logs[0].action" == "gizlet.awesome.set"
+jsonpath "$.logs[0].action" == "gizlet.visibility"
 jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
 
 GET {{base}}/api/v1/audit-logs?action=dmca.takedown
@@ -394,8 +386,8 @@ HTTP 200
 jsonpath "$.logs[0].target_type" == "takedown"
 jsonpath "$.logs[0].after.repo" == "github.com/momo-dev/gba-companion"
 
-# Editor only sees their own audit rows (cannot see admin's gizlet.awesome.set)
-GET {{base}}/api/v1/audit-logs?action=gizlet.awesome.set
+# Editor only sees their own audit rows (cannot see admin's gizlet.visibility)
+GET {{base}}/api/v1/audit-logs?action=gizlet.visibility
 Authorization: Bearer {{editor_bearer}}
 HTTP 200
 [Asserts]
