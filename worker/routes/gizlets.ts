@@ -2,7 +2,6 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { validateFeaturedCollections, type FeaturedCollection } from "../lib/featured-config.ts";
 import { ownerKeyForGizlet, parseTakedownOptions, recordTakedown, type TakedownRow, type StrikeRow } from "../lib/dmca.ts";
 import { hostedRef, isHostedKey, repoRef } from "../lib/repo.ts";
 import {
@@ -350,84 +349,38 @@ const setAwesomeHandler = (on: boolean) => (c: Parameters<typeof withStaff>[0]) 
 gizletRoutes.put(`/api/v1/gizlets/${KEY}/marks/awesome`, setAwesomeHandler(true));
 gizletRoutes.delete(`/api/v1/gizlets/${KEY}/marks/awesome`, setAwesomeHandler(false));
 
-// --- Store Featured Collections (D1 collections & collection_items) ---
+// --- Store Featured (Awesome-marked listed gizlets ordered by gizlet.io unified default ranking) ---
 
-async function readFeaturedFromD1(env: Pick<Env, "DB">): Promise<FeaturedCollection[]> {
-  const [{ results: cols = [] } = {}, { results: items = [] } = {}] = await env.DB.batch<
-    { id: string; title: string; titles: string; layout: string; position: number } | { collection_id: string; repo: string; position: number }
-  >([
-    env.DB.prepare("SELECT id, title, titles, layout, position FROM collections ORDER BY position, id"),
-    env.DB.prepare("SELECT collection_id, repo, position FROM collection_items ORDER BY position, repo"),
-  ]);
-  const byCol = new Map<string, string[]>();
-  for (const row of items as { collection_id: string; repo: string; position: number }[]) {
-    const list = byCol.get(row.collection_id) ?? [];
-    list.push(row.repo);
-    byCol.set(row.collection_id, list);
-  }
-  return (cols as { id: string; title: string; titles: string; layout: string; position: number }[]).map((col) => ({
-    id: col.id,
-    title: col.title,
-    titles: parseJson<Record<string, string>>(col.titles, {}),
-    layout: (col.layout === "hero" || col.layout === "grid" ? col.layout : "row") as "hero" | "row" | "grid",
-    repos: byCol.get(col.id) ?? [],
-  }));
-}
+const DEFAULT_RANK_SQL =
+  "(100.0 * g.flame / (g.flame + 200.0) + 30.0 / (1.0 + max(0.0, (?1 - g.created_at) / 86400000.0) / 7.0) + 8.0 / (1.0 + max(0.0, (?1 - g.updated_at) / 86400000.0) / 3.0))";
 
 gizletRoutes.get("/api/v1/featured", (c) =>
   withStaff(c, { role: "curator" }, async () => {
-    const collections = await readFeaturedFromD1(c.env);
-    return c.json({ collections }, 200, { "cache-control": "no-store" });
-  }),
-);
+    const now = Date.now();
+    const { results: awesomeRows } = await c.env.DB.prepare(
+      `SELECT g.*, m.note AS awesome_note, m.created_at AS awesome_at,
+              ${DEFAULT_RANK_SQL} AS rank_score
+         FROM marks m
+         JOIN gizlets g ON g.repo = m.repo
+        WHERE m.mark = 'awesome' AND g.visibility = 'listed' AND g.kind != 'runtime'
+        ORDER BY rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
+        LIMIT 60`,
+    )
+      .bind(now)
+      .all<GizletRow & { awesome_note: string | null; awesome_at: number; rank_score: number }>();
 
-gizletRoutes.put("/api/v1/featured", (c) =>
-  withStaff(c, { role: "curator" }, async (actor) => {
-    const body = (await c.req.json().catch(() => null)) as { collections?: unknown } | null;
-    if (!body || typeof body !== "object") return apiError(c, 400, "bad_request", "JSON body with collections array required");
-    let collections: FeaturedCollection[];
-    try {
-      collections = validateFeaturedCollections(body.collections);
-    } catch (err) {
-      return apiError(c, 400, "bad_request", err instanceof Error ? err.message : "invalid collections");
-    }
-
-    const before = await readFeaturedFromD1(c.env);
-    const stmts: D1PreparedStatement[] = [
-      c.env.DB.prepare("DELETE FROM collection_items"),
-      c.env.DB.prepare("DELETE FROM collections"),
-    ];
-    collections.forEach((col, pos) => {
-      stmts.push(
-        c.env.DB.prepare("INSERT INTO collections (id, title, titles, layout, position) VALUES (?, ?, ?, ?, ?)").bind(
-          col.id,
-          col.title,
-          JSON.stringify(col.titles ?? {}),
-          col.layout,
-          pos,
-        ),
-      );
-      col.repos.forEach((repo, rPos) => {
-        stmts.push(
-          c.env.DB.prepare("INSERT INTO collection_items (collection_id, repo, position) VALUES (?, ?, ?)").bind(
-            col.id,
-            repo,
-            rPos,
-          ),
-        );
-      });
-    });
-    await c.env.DB.batch(stmts);
-    const after = await readFeaturedFromD1(c.env);
-
-    await writeAudit(c.env, c.req.raw, actor, {
-      action: "featured.update",
-      targetType: "featured",
-      targetId: "collections",
-      before,
-      after,
-    });
-
-    return c.json({ collections: after }, 200, { "cache-control": "no-store" });
+    return c.json(
+      {
+        mode: "awesome",
+        gizlets: awesomeRows.map((g) => ({
+          ...gizletSummary(c.env, g),
+          awesome_note: g.awesome_note ?? null,
+          featured_at: new Date(g.awesome_at).toISOString(),
+          rank_score: Math.round(Number(g.rank_score ?? 0) * 100) / 100,
+        })),
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
   }),
 );

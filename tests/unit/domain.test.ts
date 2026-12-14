@@ -1,46 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { validateFeaturedCollections } from "../../worker/lib/featured-config.ts";
 import { isPostProblem, parsePostInput, postState, type PostRow } from "../../worker/lib/blog.ts";
 import { linkProblem, normalizeLinkId } from "../../worker/lib/links.ts";
 import { parseTakedownOptions } from "../../worker/lib/dmca.ts";
 import { validateThresholds } from "../../worker/lib/fame.ts";
 import { parseRepoAddress } from "../../worker/lib/repo.ts";
-
-describe("featured collections validation", () => {
-  it("normalizes GitHub shorthand repos and preserves localized titles", () => {
-    const collections = validateFeaturedCollections([
-      {
-        id: "hero",
-        title: "Featured",
-        layout: "hero",
-        repos: ["gizlet/emulation-center", "gizlet/browser"],
-      },
-      {
-        id: "staff-picks",
-        title: "Staff picks",
-        titles: { "zh-CN": "编辑精选", ja: "編集部のおすすめ" },
-        layout: "row",
-        repos: ["gizlet/overeaten"],
-      },
-    ]);
-    assert.equal(collections.length, 2);
-    assert.deepEqual(collections[0]!.repos, ["github.com/gizlet/emulation-center", "github.com/gizlet/browser"]);
-    assert.equal(collections[1]!.titles?.["zh-CN"], "编辑精选");
-  });
-
-  it("rejects duplicate ids, invalid repos, or bad layout", () => {
-    assert.throws(() =>
-      validateFeaturedCollections([
-        { id: "a", title: "A", repos: ["gizlet/x"] },
-        { id: "a", title: "B", repos: [] },
-      ]),
-    );
-    assert.throws(() => validateFeaturedCollections([{ id: "a", title: "A", layout: "carousel", repos: [] }]));
-    assert.throws(() => validateFeaturedCollections([{ id: "a", title: "A", repos: ["not a valid repo!"] }]));
-    assert.throws(() => validateFeaturedCollections([{ id: "new", title: "Reserved", repos: [] }]));
-  });
-});
 
 describe("blog input validation & state transitions", () => {
   it("parses valid 4-locale post input", () => {

@@ -7,7 +7,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
+import { Plus, Trash2, X } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -82,12 +82,10 @@ interface GizletDetailResponse {
   notes: { id: number; author_name: string; body: string; created_at: string }[];
 }
 
-interface FeaturedCollection {
-  id: string;
-  title: string;
-  titles?: Record<string, string>;
-  layout: "hero" | "row" | "grid";
-  repos: string[];
+interface FeaturedGizletItem extends GizletItem {
+  awesome_note: string | null;
+  featured_at: string;
+  rank_score: number;
 }
 
 function visBadge(v: string) {
@@ -323,7 +321,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
         </TabsContent>
 
         <TabsContent value="featured">
-          <FeaturedEditor />
+          <FeaturedEditor onInspect={setInspectRepo} />
         </TabsContent>
       </Tabs>
 
@@ -378,6 +376,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onSuccess: () => {
       toast(`Updated visibility for ${repo}`);
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
     },
@@ -390,6 +389,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onSuccess: (_res, on) => {
       toast(on ? `Marked ${repo} awesome` : `Removed awesome from ${repo}`);
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
     },
     onError: (err) => toast(err instanceof Error ? err.message : "Failed to update mark", "error"),
@@ -411,6 +411,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onSuccess: () => {
       toast(`Permanently deleted ${repo}`);
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
       setDeleteDialog(false);
       onClose();
@@ -605,181 +606,159 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
   );
 }
 
-function FeaturedEditor() {
+function normalizeRepoPath(raw: string): string | null {
+  const s = raw.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (!s) return null;
+  const parts = s.split("/");
+  if (parts.length === 2 && parts[0] && parts[1]) return `github.com/${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
+  if (parts.length === 3 && (parts[0] === "github.com" || parts[0] === "gizlet.io") && parts[1] && parts[2]) {
+    return `${parts[0]}/${parts[1].toLowerCase()}/${parts[2].toLowerCase()}`;
+  }
+  return null;
+}
+
+function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const [repoInput, setRepoInput] = React.useState("");
+  const [noteInput, setNoteInput] = React.useState("");
+
   const { data, isLoading } = useQuery({
     queryKey: ["featured"],
-    queryFn: () => apiFetch<{ collections: FeaturedCollection[] }>("/api/v1/featured"),
+    queryFn: () => apiFetch<{ mode: "awesome"; gizlets: FeaturedGizletItem[] }>("/api/v1/featured"),
   });
 
-  const [cols, setCols] = React.useState<FeaturedCollection[]>([]);
-  const [newRepoByCol, setNewRepoByCol] = React.useState<Record<number, string>>({});
-
-  React.useEffect(() => {
-    if (data?.collections) setCols(data.collections);
-  }, [data]);
-
-  const saveMut = useMutation({
-    mutationFn: () => apiFetch<{ collections: FeaturedCollection[] }>("/api/v1/featured", { method: "PUT", body: { collections: cols } }),
-    onSuccess: (res) => {
-      setCols(res.collections);
-      toast("Saved Store Featured collections to D1 (live immediately)");
-      void qc.invalidateQueries({ queryKey: ["featured"] });
+  const addAwesomeMut = useMutation({
+    mutationFn: () => {
+      const key = normalizeRepoPath(repoInput);
+      if (!key) throw new Error("Enter a valid repo (e.g. gizlet/overeaten or gizlet.io/owner/slug)");
+      return apiFetch(`/api/v1/gizlets/${key}/marks/awesome`, {
+        method: "PUT",
+        body: { note: noteInput.trim() || undefined },
+      });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to save collections", "error"),
+    onSuccess: () => {
+      setRepoInput("");
+      setNoteInput("");
+      toast("Added awesome mark (now live in Store Featured)");
+      void qc.invalidateQueries({ queryKey: ["featured"] });
+      void qc.invalidateQueries({ queryKey: ["gizlets"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : "Failed to add awesome mark", "error"),
   });
 
-  const addCollection = () => {
-    const id = `collection-${cols.length + 1}`;
-    setCols([...cols, { id, title: "New Collection", titles: { "zh-CN": "" }, layout: "row", repos: [] }]);
-  };
+  const removeAwesomeMut = useMutation({
+    mutationFn: (repo: string) => apiFetch(`/api/v1/gizlets/${repo}/marks/awesome`, { method: "DELETE" }),
+    onSuccess: (_res, repo) => {
+      toast(`Removed awesome mark from ${repo}`);
+      void qc.invalidateQueries({ queryKey: ["featured"] });
+      void qc.invalidateQueries({ queryKey: ["gizlets"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : "Failed to remove awesome mark", "error"),
+  });
 
-  const moveRepo = (ci: number, ri: number, dir: -1 | 1) => {
-    setCols((prev) =>
-      prev.map((c, idx) => {
-        if (idx !== ci) return c;
-        const repos = [...c.repos];
-        const target = ri + dir;
-        if (target < 0 || target >= repos.length) return c;
-        [repos[ri], repos[target]] = [repos[target]!, repos[ri]!];
-        return { ...c, repos };
-      }),
-    );
-  };
+  if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">Loading Awesome Featured shelf…</div>;
 
-  if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">Loading D1 collections…</div>;
+  const items = data?.gizlets ?? [];
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-muted-foreground">
-          Edits write directly to D1 <code>collections</code> and <code>collection_items</code> — read live by{" "}
-          <code>gizlet.io</code> with zero redeploy.
-        </p>
-        <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={addCollection}>
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Store Featured (Awesome Marks · {items.length})</CardTitle>
+            <CardDescription>
+              <code>gizlet.io</code> Hero and Staff Picks are dynamically generated from listed{" "}
+              <code>awesome</code>-marked gizlets ordered by unified default rank (<code>flame</code> + freshness + recency).
+            </CardDescription>
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-wrap items-center gap-2">
+          <Input
+            value={repoInput}
+            onChange={(e) => setRepoInput(e.target.value)}
+            placeholder="gizlet/overeaten or gizlet.io/owner/slug"
+            className="w-72 font-mono"
+          />
+          <Input
+            value={noteInput}
+            onChange={(e) => setNoteInput(e.target.value)}
+            placeholder="Curator note (optional)"
+            className="w-64"
+          />
+          <Button
+            size="sm"
+            disabled={!repoInput.trim() || addAwesomeMut.isPending}
+            onClick={() => addAwesomeMut.mutate()}
+          >
             <Plus className="h-3.5 w-3.5" />
-            Add Collection
+            Add Awesome Mark
           </Button>
-          <Button variant="default" size="sm" disabled={saveMut.isPending} onClick={() => saveMut.mutate()}>
-            Save to D1
-          </Button>
-        </div>
-      </div>
+        </CardContent>
+      </Card>
 
-      {cols.length === 0 && (
-        <Card>
-          <CardContent className="py-10 text-center text-xs text-muted-foreground">
-            D1 <code>collections</code> is currently empty (main site falls back to <code>FEATURED_JSON</code>). Click
-            &ldquo;Add Collection&rdquo; to manage live collections here.
-          </CardContent>
-        </Card>
-      )}
-
-      {cols.map((col, ci) => (
-        <Card key={`${col.id}-${ci}`}>
-          <CardHeader>
-            <div className="flex flex-wrap items-center gap-2">
-              <Input
-                value={col.id}
-                onChange={(e) => setCols(cols.map((c, i) => (i === ci ? { ...c, id: e.target.value } : c)))}
-                className="w-36 font-mono"
-                placeholder="id"
-              />
-              <Input
-                value={col.title}
-                onChange={(e) => setCols(cols.map((c, i) => (i === ci ? { ...c, title: e.target.value } : c)))}
-                className="w-44"
-                placeholder="English Title"
-              />
-              <Input
-                value={col.titles?.["zh-CN"] ?? ""}
-                onChange={(e) =>
-                  setCols(
-                    cols.map((c, i) =>
-                      i === ci ? { ...c, titles: { ...(c.titles ?? {}), "zh-CN": e.target.value } } : c,
-                    ),
-                  )
-                }
-                className="w-40"
-                placeholder="zh-CN 标题"
-              />
-              <NativeSelect
-                value={col.layout}
-                onChange={(e) =>
-                  setCols(cols.map((c, i) => (i === ci ? { ...c, layout: e.target.value as FeaturedCollection["layout"] } : c)))
-                }
-              >
-                <option value="hero">hero</option>
-                <option value="row">row</option>
-                <option value="grid">grid</option>
-              </NativeSelect>
-            </div>
-            <Button variant="destructive" size="sm" onClick={() => setCols(cols.filter((_, i) => i !== ci))}>
-              Remove
-            </Button>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-2">
-            <div className="flex gap-2">
-              <Input
-                className="font-mono"
-                value={newRepoByCol[ci] ?? ""}
-                onChange={(e) => setNewRepoByCol({ ...newRepoByCol, [ci]: e.target.value })}
-                placeholder="Add repo (e.g. github.com/gizlet/overeaten or gizlet/browser)"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => {
-                  const val = (newRepoByCol[ci] ?? "").trim();
-                  if (!val) return;
-                  setCols(cols.map((c, i) => (i === ci ? { ...c, repos: [...c.repos, val] } : c)));
-                  setNewRepoByCol({ ...newRepoByCol, [ci]: "" });
-                }}
-              >
-                Add Repo
-              </Button>
-            </div>
-
-            <div className="divide-y divide-border rounded-md border border-border">
-              {col.repos.map((r, ri) => (
-                <div key={`${r}-${ri}`} className="flex items-center justify-between px-3 py-2 text-xs">
-                  <div className="flex items-center gap-3">
-                    <span className="font-mono text-muted-foreground">{ri + 1}</span>
-                    <span className="font-mono">{r}</span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button size="icon" variant="ghost" disabled={ri === 0} onClick={() => moveRepo(ci, ri, -1)}>
-                      <ArrowUp className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      disabled={ri === col.repos.length - 1}
-                      onClick={() => moveRepo(ci, ri, 1)}
-                    >
-                      <ArrowDown className="h-3.5 w-3.5" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() =>
-                        setCols(cols.map((c, i) => (i === ci ? { ...c, repos: c.repos.filter((_, j) => j !== ri) } : c)))
-                      }
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-red-500" />
-                    </Button>
-                  </div>
-                </div>
-              ))}
-              {col.repos.length === 0 && (
-                <div className="py-4 text-center text-xs text-muted-foreground">No repositories in this collection.</div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      ))}
+      <Table>
+        <thead>
+          <tr>
+            <Th className="w-12">#</Th>
+            <Th>Gizlet</Th>
+            <Th>Category / Platform</Th>
+            <Th className="text-right">Flame</Th>
+            <Th className="text-right">Rank Score</Th>
+            <Th>Curator Note</Th>
+            <Th>Featured Since</Th>
+            <Th className="text-right">Action</Th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.length === 0 ? (
+            <tr>
+              <Td colSpan={8} className="py-8 text-center text-muted-foreground">
+                No listed gizlets currently have the <code>awesome</code> mark. Add one above to curate Store Featured.
+              </Td>
+            </tr>
+          ) : (
+            items.map((g, idx) => (
+              <tr key={g.repo} className="hover:bg-muted/40">
+                <Td className="font-mono text-muted-foreground">{idx + 1}</Td>
+                <Td>
+                  <button
+                    type="button"
+                    onClick={() => onInspect(g.repo)}
+                    className="cursor-pointer text-left hover:underline"
+                  >
+                    <div className="font-semibold">{g.name}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
+                  </button>
+                </Td>
+                <Td>
+                  <Badge variant="outline">{g.category}</Badge>
+                  {g.platform && (
+                    <Badge variant="info" className="ml-1 font-mono">
+                      {g.platform}
+                    </Badge>
+                  )}
+                </Td>
+                <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
+                <Td className="text-right font-mono text-muted-foreground">{g.rank_score.toFixed(1)}</Td>
+                <Td className="max-w-[220px] truncate text-muted-foreground">{g.awesome_note ?? "—"}</Td>
+                <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.featured_at)}</Td>
+                <Td className="text-right">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={removeAwesomeMut.isPending}
+                    onClick={() => removeAwesomeMut.mutate(g.repo)}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Unfeature
+                  </Button>
+                </Td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </Table>
     </div>
   );
 }

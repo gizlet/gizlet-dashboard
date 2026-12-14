@@ -188,7 +188,7 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
     c.env.BUCKET.put("releases/v0.9.0/manifest.json.sig", "sig"),
     c.env.BUCKET.put("releases/v0.9.1-dev.2/manifest.json", JSON.stringify({ tag: "v0.9.1-dev.2" })),
     c.env.BUCKET.put("macos/latest.json", JSON.stringify({ manifest: JSON.stringify({ tag: "v0.2.1" }), signature: "sig" })),
-    c.env.BUCKET.put("windows/update.json", JSON.stringify({ version: "0.2.1" })),
+    c.env.BUCKET.put("windows/update.json", JSON.stringify({ manifest: JSON.stringify({ tag: "v0.2.1" }), signature: "sig" })),
   ]).catch(() => {});
 
   return c.json({ ok: true }, 200, { "cache-control": "no-store" });

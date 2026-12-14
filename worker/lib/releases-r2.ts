@@ -27,7 +27,7 @@ export interface PlatformReleaseSummary {
     dev: { tag: string; uploaded_at: string | null; signed: boolean } | null;
   };
   macos: { tag: string; uploaded_at: string | null; signed: boolean } | null;
-  windows: { version: string; uploaded_at: string | null } | null;
+  windows: { tag: string; version: string; uploaded_at: string | null; signed: boolean } | null;
 }
 
 export async function readPlatformReleases(bucket: Env["BUCKET"]): Promise<PlatformReleaseSummary> {
@@ -76,10 +76,27 @@ export async function readPlatformReleases(bucket: Env["BUCKET"]): Promise<Platf
     const obj = await bucket.get("windows/update.json");
     if (!obj) return null;
     try {
-      const data = (await obj.json()) as { version?: string; tag?: string };
-      const version = data.version ?? data.tag;
-      if (typeof version !== "string") return null;
-      return { version, uploaded_at: obj.uploaded?.toISOString() ?? null };
+      const data = (await obj.json()) as { manifest?: unknown; signature?: unknown; version?: unknown; tag?: unknown };
+      if (typeof data.manifest === "string") {
+        const parsed = JSON.parse(data.manifest) as { tag?: unknown; version?: unknown };
+        const tag = typeof parsed.tag === "string" ? parsed.tag : typeof parsed.version === "string" ? parsed.version : null;
+        if (tag) {
+          return {
+            tag,
+            version: tag.replace(/^v/, ""),
+            uploaded_at: obj.uploaded?.toISOString() ?? null,
+            signed: Boolean(data.signature),
+          };
+        }
+      }
+      const fallback = typeof data.tag === "string" ? data.tag : typeof data.version === "string" ? data.version : null;
+      if (!fallback) return null;
+      return {
+        tag: fallback,
+        version: fallback.replace(/^v/, ""),
+        uploaded_at: obj.uploaded?.toISOString() ?? null,
+        signed: false,
+      };
     } catch {
       return null;
     }
