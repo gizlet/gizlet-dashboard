@@ -159,7 +159,8 @@ async function lookupSessionReadOnly(
             u.id, u.name, u.email, u.image, u.handle, u."githubLogin"
        FROM "session" s
        JOIN "user" u ON u.id = s."userId"
-      WHERE s.token = $1`,
+      WHERE s.token = $1
+      FOR SHARE OF s`,
     [token],
   );
   const row = rows[0];

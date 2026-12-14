@@ -103,6 +103,16 @@ HTTP 200
 [Asserts]
 jsonpath "$.releases[0].stuck" == true
 
+# Stale revision scan report returns 409 without side effects
+POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/releases/v0.3.0/scan
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"result":"infected","revision":1,"engine":"ClamAV","note":"Stale scan"}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "revision_changed"
+
 POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/releases/v0.3.0/scan
 Cookie: {{admin_cookie}}
 Origin: {{origin}}

@@ -128,6 +128,10 @@ export async function setVisibility(
   { keepBlocked = false, actor = null }: { keepBlocked?: boolean; actor?: Actor | null } = {},
 ): Promise<boolean> {
   const unblocked = keepBlocked ? " AND visibility != 'blocked'" : "";
+  const noActiveTakedown =
+    keepBlocked && (visibility === "auto" || visibility === "published" || visibility === "listed")
+      ? " AND NOT EXISTS (SELECT 1 FROM takedowns t WHERE t.repo = gizlets.repo AND t.reversed_at IS NULL)"
+      : "";
   const target = await env.DB.prepare("SELECT repo, owner FROM gizlets WHERE repo = ?")
     .bind(repo)
     .first<{ repo: string; owner: string }>();
@@ -135,7 +139,9 @@ export async function setVisibility(
   const before = await listingState(env, repo);
 
   if (visibility === "auto") {
-    const res = await env.DB.prepare(`UPDATE gizlets SET visibility_locked = 0 WHERE repo = ?${unblocked}`).bind(repo).run();
+    const res = await env.DB.prepare(`UPDATE gizlets SET visibility_locked = 0 WHERE repo = ?${unblocked}${noActiveTakedown}`)
+      .bind(repo)
+      .run();
     if (!res.meta.changes) return false;
     await clearTakedown(env, target, reason);
     await updateAutoVisibility(env, repo);
@@ -145,7 +151,7 @@ export async function setVisibility(
   }
 
   const res = await env.DB.prepare(
-    `UPDATE gizlets SET visibility = ?, visibility_reason = ?, visibility_locked = 1 WHERE repo = ?${unblocked}`,
+    `UPDATE gizlets SET visibility = ?, visibility_reason = ?, visibility_locked = 1 WHERE repo = ?${unblocked}${noActiveTakedown}`,
   )
     .bind(visibility, reason, repo)
     .run();
@@ -255,7 +261,7 @@ export async function reportInfected(
   job: { repo: string; tag: string; revision: number },
   reportJson: string,
   errorText: string,
-): Promise<{ affected: { repo: string; tag: string; revision: number }[]; quarantinedCount: number }> {
+): Promise<{ matched: boolean; affected: { repo: string; tag: string; revision: number }[]; quarantinedCount: number }> {
   const now = Date.now();
   const [marked, , failed] = await env.DB.batch<{ repo: string; tag: string; revision: number }>([
     env.DB.prepare(
@@ -264,14 +270,22 @@ export async function reportInfected(
     env.DB.prepare(
       `${TAINTED_LINEAGE_CTE}
        INSERT OR IGNORE INTO infected (sha256, repo, tag, error, created_at)
-       SELECT sha256, ?1, ?2, ?4, ?5 FROM tainted`,
+       SELECT sha256, ?1, ?2, ?4, ?5
+         FROM tainted
+        WHERE EXISTS (SELECT 1 FROM releases WHERE repo = ?1 AND tag = ?2 AND revision = ?3 AND scan = 'infected')`,
     ).bind(job.repo, job.tag, job.revision, errorText, now),
     env.DB.prepare(
       `UPDATE releases SET status = 'failed', error = ?1, updated_at = ?2
-        WHERE status != 'failed' AND (${INFECTED_PACKAGES})
+        WHERE status != 'failed'
+          AND EXISTS (SELECT 1 FROM releases WHERE repo = ?3 AND tag = ?4 AND revision = ?5 AND scan = 'infected')
+          AND (${INFECTED_PACKAGES})
        RETURNING repo, tag, revision`,
-    ).bind(errorText, now),
+    ).bind(errorText, now, job.repo, job.tag, job.revision),
   ]);
+
+  if ((marked?.results?.length ?? 0) === 0) {
+    return { matched: false, affected: [], quarantinedCount: 0 };
+  }
 
   const affectedMap = new Map<string, { repo: string; tag: string; revision: number }>();
   for (const row of [...(marked?.results ?? []), ...(failed?.results ?? [])]) {
@@ -326,5 +340,5 @@ export async function reportInfected(
     await rescore(env, repo);
   }
 
-  return { affected, quarantinedCount: affected.length };
+  return { matched: true, affected, quarantinedCount: affected.length };
 }

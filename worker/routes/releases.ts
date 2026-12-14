@@ -176,6 +176,9 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
         reportJson,
         errText,
       );
+      if (!outcome.matched) {
+        return apiError(c, 409, "revision_changed", "release changed while recording scan");
+      }
       quarantinedCount = outcome.quarantinedCount;
     }
 

@@ -272,6 +272,49 @@ GET {{base}}/api/v1/gizlets
 Authorization: Bearer {{curator_bearer}}
 HTTP 200
 
+# Curator can record an unpublished takedown, but CANNOT restore/clear it via published/listed/auto visibility
+POST {{base}}/api/v1/dmca/takedowns
+Authorization: Bearer {{curator_bearer}}
+Content-Type: application/json
+{"repo":"github.com/momo-dev/gba-companion","kind":"dmca","visibility":"unpublished","claimant":"Test Rights","reason":"Curator DMCA test"}
+HTTP 201
+[Captures]
+curator_td_id: jsonpath "$.id"
+
+POST {{base}}/api/v1/gizlets/github.com/momo-dev/gba-companion/visibility
+Authorization: Bearer {{curator_bearer}}
+Content-Type: application/json
+{"visibility":"published","reason":"curator bypass attempt"}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "admin_only"
+
+POST {{base}}/api/v1/gizlets/github.com/momo-dev/gba-companion/visibility
+Authorization: Bearer {{curator_bearer}}
+Content-Type: application/json
+{"visibility":"listed","reason":"curator bypass attempt"}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "admin_only"
+
+POST {{base}}/api/v1/gizlets/github.com/momo-dev/gba-companion/visibility
+Authorization: Bearer {{curator_bearer}}
+Content-Type: application/json
+{"visibility":"auto","reason":"curator bypass attempt"}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "admin_only"
+
+# Admin reverses it cleanly so subsequent tests start with zero active strikes
+POST {{base}}/api/v1/dmca/takedowns/{{curator_td_id}}/reverse
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"reason":"cleanup after RBAC regression check","restore":true}
+HTTP 200
+[Asserts]
+jsonpath "$.strike_count" == 0
+
 # 6. Admin Role CLI-Only & Live Role Revocation
 # Web admin cannot grant admin role via web endpoint
 PUT {{base}}/api/v1/staff/members/usr_member/roles/admin

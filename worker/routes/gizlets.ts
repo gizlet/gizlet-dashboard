@@ -231,6 +231,16 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
     if (existing.visibility === "blocked" && !isAdmin) {
       return apiError(c, 403, "admin_only", "only admins can unblock a blocked gizlet");
     }
+    if (!isAdmin && (v === "published" || v === "listed" || v === "auto")) {
+      const activeTakedown = await c.env.DB.prepare(
+        "SELECT 1 AS hit FROM takedowns WHERE repo = ? AND reversed_at IS NULL LIMIT 1",
+      )
+        .bind(r.key)
+        .first<{ hit: number }>();
+      if (activeTakedown) {
+        return apiError(c, 403, "admin_only", "only admins can restore a gizlet with an active takedown");
+      }
+    }
 
     const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, 500) || null : null;
     const td = parseTakedownOptions(body, v, reason);
@@ -241,8 +251,14 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
       actor: actorForFame(actor),
     });
     if (!ok) {
-      const check = await c.env.DB.prepare("SELECT visibility FROM gizlets WHERE repo = ?").bind(r.key).first<{ visibility: string }>();
+      const [check, activeTakedown] = await Promise.all([
+        c.env.DB.prepare("SELECT visibility FROM gizlets WHERE repo = ?").bind(r.key).first<{ visibility: string }>(),
+        c.env.DB.prepare("SELECT 1 AS hit FROM takedowns WHERE repo = ? AND reversed_at IS NULL LIMIT 1")
+          .bind(r.key)
+          .first<{ hit: number }>(),
+      ]);
       if (check?.visibility === "blocked" && !isAdmin) return apiError(c, 403, "admin_only", "only admins can unblock a blocked gizlet");
+      if (activeTakedown && !isAdmin) return apiError(c, 403, "admin_only", "only admins can restore a gizlet with an active takedown");
       return apiError(c, 404, "not_found", "gizlet is not indexed");
     }
 
