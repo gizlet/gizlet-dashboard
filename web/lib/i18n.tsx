@@ -1154,12 +1154,31 @@ const I18nContext = React.createContext<I18nContextValue>({
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = React.useState<UILocale>(detectInitialLocale);
 
+  // If the user landed with an explicit ?lang= query parameter, persist it so subsequent navigations keep it.
+  React.useEffect(() => {
+    try {
+      const fromQuery = parseLocale(new URLSearchParams(window.location.search).get("lang"));
+      if (fromQuery) window.localStorage.setItem(STORAGE_KEY, fromQuery);
+    } catch {
+      // ignore URL/storage errors
+    }
+  }, []);
+
   const setLocale = React.useCallback((next: UILocale) => {
     setLocaleState(next);
     try {
       window.localStorage.setItem(STORAGE_KEY, next);
     } catch {
       // ignore storage errors
+    }
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("lang")) {
+        url.searchParams.delete("lang");
+        window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // ignore history errors
     }
   }, []);
 
