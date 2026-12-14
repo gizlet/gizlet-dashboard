@@ -1,0 +1,176 @@
+name: CI
+
+# Command-gated CI. Pull requests run it from a comment with a `/ci` line,
+# posted by gizlet-bot when the pull request is opened or updated, or by a
+# writer to run it again. It reports the required `CI` check on the
+# pull-request head. Comment events run this file from main, so a pull request
+# cannot rewrite its own check. Do not add a pull_request trigger.
+
+on:
+  issue_comment:
+    types: [created]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: Pull request number. Leave empty on main to test and deploy production.
+        required: false
+        default: ''
+        type: string
+      head_sha:
+        description: Expected pull-request head; a moved head is skipped.
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  HURL_VERSION: 8.1.0
+  SOPS_VERSION: v3.13.3
+
+jobs:
+  start:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.pull_request_number != '')
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && contains(github.event.comment.body, '/ci'))
+    permissions:
+      checks: write
+      contents: read
+      pull-requests: write
+    uses: gizlet/.github/.github/workflows/pr-check-start.yml@latest
+    with:
+      check-name: CI
+      command: /ci
+      pull_request_number: ${{ inputs.pull_request_number }}
+      head_sha: ${{ inputs.head_sha }}
+
+  test:
+    name: Build and test
+    needs: start
+    if: >-
+      !cancelled() && (
+        needs.start.outputs.run == 'true'
+        || (needs.start.result == 'skipped' && github.event_name != 'issue_comment'))
+    runs-on: ${{ fromJSON(vars.RUNNERS || '{}')['linux-arm64'] || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    concurrency:
+      group: ci-${{ needs.start.outputs.number || github.ref }}
+      cancel-in-progress: ${{ needs.start.outputs.number != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.start.outputs.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test:unit
+      - name: Build dashboard SPA
+        run: pnpm build
+      - name: Verify dedicated D1 migrations locally
+        run: pnpm exec wrangler d1 migrations apply gizlet-dashboard --local
+      - name: Bundle the Worker
+        run: pnpm exec wrangler deploy --dry-run --minify --outdir "$RUNNER_TEMP/bundle"
+      - name: Install Hurl
+        if: needs.start.outputs.run == 'true'
+        run: |
+          arch=$(dpkg --print-architecture)
+          package="hurl_${HURL_VERSION}_${arch}.deb"
+          base="https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}"
+          curl -fsSLO "$base/$package"
+          curl -fsSLO "$base/$package.sha256"
+          echo "$(cut -d' ' -f1 "$package.sha256")  $package" | sha256sum -c
+          sudo apt-get update
+          sudo apt-get install -y "./$package"
+      - name: Hurl API and security suite
+        if: needs.start.outputs.run == 'true'
+        run: pnpm test:hurl
+
+  finish:
+    needs: [start, test]
+    if: always() && needs.start.outputs.run == 'true'
+    permissions:
+      checks: write
+      contents: read
+      pull-requests: write
+    uses: gizlet/.github/.github/workflows/pr-check-finish.yml@latest
+    with:
+      check_run_id: ${{ needs.start.outputs.check_run_id }}
+      comment_id: ${{ needs.start.outputs.comment_id }}
+      result: ${{ needs.test.result }}
+
+  deploy:
+    needs: test
+    if: >-
+      !cancelled() && needs.test.result == 'success' && github.ref == 'refs/heads/main'
+      && (github.event_name == 'push'
+          || (github.event_name == 'workflow_dispatch' && inputs.pull_request_number == ''))
+    runs-on: ${{ fromJSON(vars.RUNNERS || '{}')['linux-arm64'] || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 40
+    environment:
+      name: production
+      url: https://dashboard.gizlet.io
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Install sops
+        run: |
+          arch=$(dpkg --print-architecture)
+          base="https://github.com/getsops/sops/releases/download/${SOPS_VERSION}"
+          binary="sops-${SOPS_VERSION}.linux.${arch}"
+          curl -fsSLO "$base/$binary"
+          curl -fsSLO "$base/sops-${SOPS_VERSION}.checksums.txt"
+          awk -v binary="$binary" '$2 == binary' "sops-${SOPS_VERSION}.checksums.txt" | sha256sum -c
+          sudo install -m 0755 "$binary" /usr/local/bin/sops
+      - name: Install Hurl
+        run: |
+          arch=$(dpkg --print-architecture)
+          package="hurl_${HURL_VERSION}_${arch}.deb"
+          base="https://github.com/Orange-OpenSource/hurl/releases/download/${HURL_VERSION}"
+          curl -fsSLO "$base/$package"
+          curl -fsSLO "$base/$package.sha256"
+          echo "$(cut -d' ' -f1 "$package.sha256")  $package" | sha256sum -c
+          sudo apt-get update
+          sudo apt-get install -y "./$package"
+      - name: Decrypt deploy credentials
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          sops decrypt --output-type dotenv secrets/deploy.enc.yaml | while IFS='=' read -r key value; do
+            echo "::add-mask::$value"
+            echo "$key=$value" >> "$GITHUB_ENV"
+          done
+      - name: Build dashboard SPA
+        run: pnpm build
+      - name: Migrate dedicated audit D1
+        run: pnpm exec wrangler d1 migrations apply gizlet-dashboard --remote
+      - name: Deploy Worker
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+        run: |
+          secrets="$RUNNER_TEMP/worker-secrets.json"
+          trap 'rm -f "$secrets"' EXIT
+          (umask 077 && sops decrypt --output-type json secrets/worker.enc.yaml > "$secrets")
+          pnpm exec wrangler deploy --minify --secrets-file "$secrets"
+      - name: Smoke test production
+        run: hurl --test --retry 10 --retry-interval 3000 --variable "run=$(date +%s)" tests/prod/*.hurl

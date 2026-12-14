@@ -1,0 +1,27 @@
+# Gizlet Dashboard
+
+Standalone staff management console for Gizlet (`https://dashboard.gizlet.io`), deployed as a Cloudflare Worker serving a Hono API and a React 19 / Tailwind CSS v4 / shadcn/ui SPA.
+
+## Architecture
+
+- **Worker (`worker/`)**: Hono API under `/api/v1/*` and sandboxed blog preview frame at `/blog-frame/preview`.
+- **Frontend (`web/`)**: Vite + React 19 + React Router + Tailwind CSS v4 + shadcn/ui (New York / Zinc).
+- **Bindings**: Direct same-account bindings to shared D1 (`gizlet`, `gizlet-status`), Hyperdrive (Neon Postgres), R2 (`gizlet-assets`, `gizlet-cloud`), Cloudflare Images, `gizlet-mirror` Queue (producer only), and dedicated audit D1 (`gizlet-dashboard`, owned by this repository's `migrations/d1/`).
+- **Direct Cloudflare edge**: Bound only to `dashboard.gizlet.io` with `workers_dev: false` and `preview_urls: false`; never deployed on `.cc` mirrors.
+
+## Local Development
+
+```bash
+pnpm install
+pnpm dev              # Local Wrangler + PGlite + fixture data
+pnpm typecheck
+pnpm test:unit
+pnpm test:hurl
+pnpm test:e2e
+```
+
+## Managing Roles
+
+```bash
+pnpm role <user-id> admin|editor|curator [revoke]
+```
