@@ -2,6 +2,7 @@ import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarPlus, Lock, Play } from "lucide-react";
 import { apiFetch, type Role } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -99,6 +100,7 @@ export function UsersPage() {
 
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { locale, t, tEnum } = useI18n();
 
   const { data: usersData, isLoading: loadingUsers } = useQuery({
     queryKey: ["users", q],
@@ -141,11 +143,11 @@ export function UsersPage() {
         method: grant ? "PUT" : "DELETE",
       }),
     onSuccess: (_res, vars) => {
-      toast(`${vars.grant ? "Granted" : "Revoked"} ${vars.role}`);
+      toast(t(vars.grant ? "users.toast.granted" : "users.toast.revoked", { role: tEnum("role", vars.role) }));
       void qc.invalidateQueries({ queryKey: ["users"] });
       void qc.invalidateQueries({ queryKey: ["staff-members"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update role", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.roleFailed"), "error"),
   });
 
   const minLenMut = useMutation({
@@ -155,10 +157,10 @@ export function UsersPage() {
         body: { min_length: minLength },
       }),
     onSuccess: (_res, vars) => {
-      toast(`Updated link min length to ${vars.minLength}`);
+      toast(t("users.toast.minLenUpdated", { n: vars.minLength }));
       void qc.invalidateQueries({ queryKey: ["users"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update link min length", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.minLenFailed"), "error"),
   });
 
   const scheduleMut = useMutation({
@@ -174,21 +176,21 @@ export function UsersPage() {
       });
     },
     onSuccess: () => {
-      toast("Scheduled Fame season");
+      toast(t("users.toast.seasonScheduled"));
       setScheduleOpen(false);
       void qc.invalidateQueries({ queryKey: ["fame-seasons"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to schedule season", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.seasonFailed"), "error"),
   });
 
   const maintainMut = useMutation({
     mutationFn: () => apiFetch<{ settled: number; seasons: number }>("/api/v1/fame/maintain", { method: "POST" }),
     onSuccess: (res) => {
-      toast(`Fame maintenance complete (${JSON.stringify(res)})`);
+      toast(t("users.toast.maintainDone", { summary: JSON.stringify(res) }));
       void qc.invalidateQueries({ queryKey: ["fame-seasons"] });
       void qc.invalidateQueries({ queryKey: ["fame-events"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Fame maintenance failed", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.maintainFailed"), "error"),
   });
 
   const openScheduleModal = () => {
@@ -205,17 +207,24 @@ export function UsersPage() {
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <h1 className="text-lg font-bold tracking-tight">Users, Staff & Fame</h1>
+        <h1 className="text-lg font-bold tracking-tight">{t("users.title")}</h1>
         <p className="text-xs text-muted-foreground">
-          Manage user quotas, grant/revoke <code>editor</code> and <code>curator</code> roles (changes apply
-          immediately), and schedule Fame seasons. <code>admin</code> is CLI-only via <code>pnpm role</code>.
+          {t("users.subtitlePrefix")}
+          <code>editor</code>
+          {t("users.subtitleMid1")}
+          <code>curator</code>
+          {t("users.subtitleMid2")}
+          <code>admin</code>
+          {t("users.subtitleMid3")}
+          <code>pnpm role</code>
+          {t("users.subtitleSuffix")}
         </p>
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as "users" | "fame")} className="flex flex-col gap-4">
         <TabsList className="w-fit">
-          <TabsTrigger value="users">Users & Staff ({staffData?.members.length ?? 0} staff)</TabsTrigger>
-          <TabsTrigger value="fame">Fame Seasons & Events</TabsTrigger>
+          <TabsTrigger value="users">{t("users.tab.users", { n: staffData?.members.length ?? 0 })}</TabsTrigger>
+          <TabsTrigger value="fame">{t("users.tab.fame")}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="users" className="flex flex-col gap-4">
@@ -223,8 +232,8 @@ export function UsersPage() {
             <Card>
               <CardHeader>
                 <div>
-                  <CardTitle>Active Staff Roster</CardTitle>
-                  <CardDescription>Current holders of admin, curator, or editor privileges</CardDescription>
+                  <CardTitle>{t("users.roster.title")}</CardTitle>
+                  <CardDescription>{t("users.roster.desc")}</CardDescription>
                 </div>
               </CardHeader>
               <CardContent className="flex flex-wrap gap-2">
@@ -238,7 +247,7 @@ export function UsersPage() {
                     <div className="flex gap-1">
                       {m.roles.map((r) => (
                         <Badge key={r} variant={r === "admin" ? "destructive" : r === "curator" ? "warning" : "info"}>
-                          {r}
+                          {tEnum("role", r)}
                         </Badge>
                       ))}
                     </div>
@@ -252,7 +261,7 @@ export function UsersPage() {
             <Input
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search users by email, handle, GitHub login, or user ID…"
+              placeholder={t("users.searchPlaceholder")}
               className="w-80"
             />
           </div>
@@ -260,25 +269,25 @@ export function UsersPage() {
           <Table>
             <thead>
               <tr>
-                <Th>User</Th>
-                <Th>Resources</Th>
-                <Th>Link Min Length</Th>
-                <Th>Editor</Th>
-                <Th>Curator</Th>
-                <Th>Privilege</Th>
+                <Th>{t("common.user")}</Th>
+                <Th>{t("users.col.resources")}</Th>
+                <Th>{t("users.col.linkMinLen")}</Th>
+                <Th>{t("users.col.editor")}</Th>
+                <Th>{t("users.col.curator")}</Th>
+                <Th>{t("users.col.privilege")}</Th>
               </tr>
             </thead>
             <tbody>
               {loadingUsers ? (
                 <tr>
                   <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    Loading users…
+                    {t("users.loading")}
                   </Td>
                 </tr>
               ) : (usersData?.users ?? []).length === 0 ? (
                 <tr>
                   <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    No matching users.
+                    {t("users.empty")}
                   </Td>
                 </tr>
               ) : (
@@ -298,8 +307,12 @@ export function UsersPage() {
                         </div>
                       </Td>
                       <Td className="font-mono text-[11px] text-muted-foreground">
-                        {u.device_count} dev · {u.cloud_profiles} cloud ({formatBytes(u.cloud_bytes)}) · {u.api_key_count}{" "}
-                        keys
+                        {t("users.resourcesMeta", {
+                          dev: u.device_count,
+                          cloud: u.cloud_profiles,
+                          bytes: formatBytes(u.cloud_bytes),
+                          keys: u.api_key_count,
+                        })}
                       </Td>
                       <Td>
                         <div className="flex items-center gap-1.5">
@@ -319,7 +332,7 @@ export function UsersPage() {
                               minLenMut.mutate({ userId: u.id, minLength: Number.parseInt(minLenVal, 10) || 6 })
                             }
                           >
-                            Set
+                            {t("common.set")}
                           </Button>
                         </div>
                       </Td>
@@ -327,7 +340,7 @@ export function UsersPage() {
                         <Switch
                           checked={isEditor}
                           disabled={isAdmin || roleMut.isPending}
-                          aria-label={`Toggle editor role for ${u.email}`}
+                          aria-label={t("users.toggleEditorAria", { email: u.email })}
                           onCheckedChange={(checked) => roleMut.mutate({ userId: u.id, role: "editor", grant: checked })}
                         />
                       </Td>
@@ -335,7 +348,7 @@ export function UsersPage() {
                         <Switch
                           checked={isCurator}
                           disabled={isAdmin || roleMut.isPending}
-                          aria-label={`Toggle curator role for ${u.email}`}
+                          aria-label={t("users.toggleCuratorAria", { email: u.email })}
                           onCheckedChange={(checked) => roleMut.mutate({ userId: u.id, role: "curator", grant: checked })}
                         />
                       </Td>
@@ -343,18 +356,18 @@ export function UsersPage() {
                         {isAdmin ? (
                           <Badge variant="destructive">
                             <Lock className="h-2.5 w-2.5" />
-                            admin (CLI)
+                            {t("common.adminCli")}
                           </Badge>
                         ) : u.roles.length > 0 ? (
                           <div className="flex gap-1">
                             {u.roles.map((r) => (
                               <Badge key={r} variant="info">
-                                {r}
+                                {tEnum("role", r)}
                               </Badge>
                             ))}
                           </div>
                         ) : (
-                          <span className="text-[11px] text-muted-foreground">member</span>
+                          <span className="text-[11px] text-muted-foreground">{t("common.member")}</span>
                         )}
                       </Td>
                     </tr>
@@ -369,9 +382,9 @@ export function UsersPage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="info" className="font-mono">
-                Pending queue: {fameData?.pending_total ?? 0}
+                {t("users.fame.pendingQueue", { n: fameData?.pending_total ?? 0 })}
               </Badge>
-              <Badge className="font-mono">30d events: {fameData?.events_30d ?? 0}</Badge>
+              <Badge className="font-mono">{t("users.fame.events30d", { n: fameData?.events_30d ?? 0 })}</Badge>
               {Object.entries(fameData?.pending ?? {}).map(([k, v]) => (
                 <Badge key={k} variant="warning" className="font-mono">
                   {k}: {v}
@@ -381,11 +394,11 @@ export function UsersPage() {
             <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" disabled={maintainMut.isPending} onClick={() => maintainMut.mutate()}>
                 <Play className="h-3.5 w-3.5" />
-                Run maintainFame()
+                {t("users.fame.runMaintain")}
               </Button>
               <Button size="sm" onClick={openScheduleModal}>
                 <CalendarPlus className="h-3.5 w-3.5" />
-                Schedule Next Season
+                {t("users.fame.scheduleNext")}
               </Button>
             </div>
           </div>
@@ -393,18 +406,18 @@ export function UsersPage() {
           <Table>
             <thead>
               <tr>
-                <Th>Season</Th>
-                <Th>State</Th>
-                <Th>Starts</Th>
-                <Th>Ends</Th>
-                <Th>Tier Thresholds ({(fameData?.tiers ?? []).map((t) => t.name).join(" / ")})</Th>
+                <Th>{t("users.fame.col.season")}</Th>
+                <Th>{t("users.fame.col.state")}</Th>
+                <Th>{t("users.fame.col.starts")}</Th>
+                <Th>{t("users.fame.col.ends")}</Th>
+                <Th>{t("users.fame.col.thresholds", { tiers: (fameData?.tiers ?? []).map((tier) => tier.name).join(" / ") })}</Th>
               </tr>
             </thead>
             <tbody>
               {loadingFame ? (
                 <tr>
                   <Td colSpan={5} className="py-6 text-center text-muted-foreground">
-                    Loading seasons…
+                    {t("users.fame.loadingSeasons")}
                   </Td>
                 </tr>
               ) : (
@@ -415,12 +428,12 @@ export function UsersPage() {
                       <Td className="font-mono font-semibold">S{s.number}</Td>
                       <Td>
                         <Badge variant={st === "active" ? "success" : st === "upcoming" ? "info" : "default"}>
-                          {st}
+                          {tEnum("seasonState", st)}
                         </Badge>
                       </Td>
                       <Td className="font-mono text-[11px]">{formatDateTime(s.started_at)}</Td>
                       <Td className="font-mono text-[11px] text-muted-foreground">
-                        {s.ends_at ? formatDateTime(s.ends_at) : "ongoing"}
+                        {s.ends_at ? formatDateTime(s.ends_at) : t("users.fame.ongoing")}
                       </Td>
                       <Td className="font-mono text-[11px]">{s.tiers.join(" · ")}</Td>
                     </tr>
@@ -433,13 +446,13 @@ export function UsersPage() {
           <Card>
             <CardHeader className="flex-wrap">
               <div>
-                <CardTitle>Recent Fame Events (30d)</CardTitle>
-                <CardDescription>Auditable scoring log across reviews, releases, and contributions</CardDescription>
+                <CardTitle>{t("users.fame.recentTitle")}</CardTitle>
+                <CardDescription>{t("users.fame.recentDesc")}</CardDescription>
               </div>
               <Input
                 value={eventRepo}
                 onChange={(e) => setEventRepo(e.target.value)}
-                placeholder="Filter by repo…"
+                placeholder={t("users.fame.filterRepo")}
                 className="w-52"
               />
             </CardHeader>
@@ -447,25 +460,25 @@ export function UsersPage() {
               <table className="w-full border-collapse text-left text-xs">
                 <thead>
                   <tr>
-                    <Th>Time</Th>
-                    <Th>User</Th>
-                    <Th>Repo</Th>
-                    <Th>Action</Th>
-                    <Th>Outcome</Th>
-                    <Th className="text-right">Points (User / Gizlet)</Th>
+                    <Th>{t("common.time")}</Th>
+                    <Th>{t("common.user")}</Th>
+                    <Th>{t("users.fame.col.repo")}</Th>
+                    <Th>{t("common.action")}</Th>
+                    <Th>{t("users.fame.col.outcome")}</Th>
+                    <Th className="text-right">{t("users.fame.col.points")}</Th>
                   </tr>
                 </thead>
                 <tbody>
                   {(eventsData?.events ?? []).length === 0 ? (
                     <tr>
                       <Td colSpan={6} className="py-6 text-center text-muted-foreground">
-                        No Fame events in the last 30 days.
+                        {t("users.fame.emptyEvents")}
                       </Td>
                     </tr>
                   ) : (
                     (eventsData?.events ?? []).map((e) => (
                       <tr key={e.id} className="hover:bg-muted/40">
-                        <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(e.at)}</Td>
+                        <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(e.at, locale)}</Td>
                         <Td>{e.user_handle ? `@${e.user_handle}` : e.user_name ?? e.user_id ?? "—"}</Td>
                         <Td className="font-mono">{e.repo}</Td>
                         <Td className="font-mono">{e.action}</Td>
@@ -487,31 +500,29 @@ export function UsersPage() {
 
       <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
         <DialogContent>
-          <DialogTitle>Schedule Next Fame Season</DialogTitle>
-          <DialogDescription>
-            Schedule the upcoming season start timestamp and optional 7-tier strictly rising thresholds starting at 0.
-          </DialogDescription>
+          <DialogTitle>{t("users.dialog.title")}</DialogTitle>
+          <DialogDescription>{t("users.dialog.desc")}</DialogDescription>
           <div className="mt-4 flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-2">
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Season Number</label>
+                <label className="text-[11px] font-medium text-muted-foreground">{t("users.dialog.seasonNum")}</label>
                 <Input value={seasonNum} onChange={(e) => setSeasonNum(e.target.value)} type="number" min={1} />
               </div>
               <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Starts At (Local)</label>
+                <label className="text-[11px] font-medium text-muted-foreground">{t("users.dialog.startsAt")}</label>
                 <Input type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} />
               </div>
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-[11px] font-medium text-muted-foreground">7 Tier Thresholds (comma separated)</label>
+              <label className="text-[11px] font-medium text-muted-foreground">{t("users.dialog.tiers")}</label>
               <Input value={tiersText} onChange={(e) => setTiersText(e.target.value)} className="font-mono" />
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setScheduleOpen(false)}>
-                Cancel
+                {t("common.cancel")}
               </Button>
               <Button disabled={!startsAt || scheduleMut.isPending} onClick={() => scheduleMut.mutate()}>
-                Schedule Season
+                {t("users.dialog.submit")}
               </Button>
             </div>
           </div>

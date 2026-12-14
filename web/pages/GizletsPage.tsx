@@ -9,11 +9,12 @@ import {
 } from "@tanstack/react-table";
 import { Plus, Trash2, X } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { Input, NativeSelect } from "@/components/ui/input";
 import {
   Dialog,
   DialogContent,
@@ -88,11 +89,11 @@ interface FeaturedGizletItem extends GizletItem {
   rank_score: number;
 }
 
-function visBadge(v: string) {
+function visBadge(v: string, label: string) {
   const variant = v === "listed" ? "success" : v === "published" ? "info" : v === "unpublished" ? "warning" : "destructive";
   return (
     <Badge variant={variant} dot>
-      {v}
+      {label}
     </Badge>
   );
 }
@@ -110,6 +111,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   const [publishFilter, setPublishFilter] = React.useState("");
   const [sort, setSort] = React.useState("updated");
   const [inspectRepo, setInspectRepo] = React.useState<string | null>(params.get("inspect"));
+  const { locale, t, tEnum } = useI18n();
 
   React.useEffect(() => {
     const target = params.get("inspect");
@@ -137,7 +139,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   const columns = React.useMemo(
     () => [
       colHelper.accessor("name", {
-        header: "Gizlet",
+        header: t("gizlets.col.gizlet"),
         cell: (info) => {
           const g = info.row.original;
           return (
@@ -149,12 +151,12 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
         },
       }),
       colHelper.accessor("kind", {
-        header: "Kind / Platform",
+        header: t("gizlets.col.kindPlatform"),
         cell: (info) => {
           const g = info.row.original;
           return (
             <div className="flex flex-wrap gap-1">
-              <Badge>{g.kind}</Badge>
+              <Badge>{tEnum("kind", g.kind)}</Badge>
               {g.platform && <Badge className="font-mono">{g.platform}</Badge>}
               {!g.publish && <Badge variant="warning">publish=false</Badge>}
             </div>
@@ -162,43 +164,45 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
         },
       }),
       colHelper.accessor("version", {
-        header: "Version",
+        header: t("gizlets.col.version"),
         cell: (info) => <span className="font-mono">{info.getValue() ? `v${info.getValue()}` : "—"}</span>,
       }),
       colHelper.accessor("visibility", {
-        header: "Visibility",
+        header: t("gizlets.col.visibility"),
         cell: (info) => (
           <div className="flex items-center gap-1.5">
-            {visBadge(info.getValue())}
-            {info.row.original.locked && <span className="text-[10.5px] text-muted-foreground">locked</span>}
+            {visBadge(info.getValue(), tEnum("vis", info.getValue()))}
+            {info.row.original.locked && <span className="text-[10.5px] text-muted-foreground">{t("gizlets.locked")}</span>}
           </div>
         ),
       }),
       colHelper.display({
         id: "marks",
-        header: "Marks & Warnings",
+        header: t("gizlets.col.marksWarnings"),
         cell: (info) => {
           const g = info.row.original;
           return (
             <div className="flex flex-wrap gap-1">
-              {g.awesome && <Badge variant="success">awesome</Badge>}
-              {g.scanned && <Badge variant="info">scanned</Badge>}
-              {g.warnings.length > 0 && <Badge variant="warning">{g.warnings.length} warn</Badge>}
+              {g.awesome && <Badge variant="success">{t("gizlets.mark.awesome")}</Badge>}
+              {g.scanned && <Badge variant="info">{t("gizlets.mark.scanned")}</Badge>}
+              {g.warnings.length > 0 && (
+                <Badge variant="warning">{t("gizlets.mark.warnCount", { n: g.warnings.length })}</Badge>
+              )}
               {!g.awesome && !g.scanned && !g.warnings.length && <span className="text-muted-foreground">—</span>}
             </div>
           );
         },
       }),
       colHelper.accessor("flame", {
-        header: "Flame",
+        header: t("gizlets.col.flame"),
         cell: (info) => <span className="tnum font-mono">{info.getValue().toLocaleString()}</span>,
       }),
       colHelper.accessor("updated_at", {
-        header: "Updated",
-        cell: (info) => <span className="text-muted-foreground">{formatRelative(info.getValue())}</span>,
+        header: t("gizlets.col.updated"),
+        cell: (info) => <span className="text-muted-foreground">{formatRelative(info.getValue(), locale)}</span>,
       }),
     ],
-    [],
+    [locale, t, tEnum],
   );
 
   const table = useReactTable({
@@ -220,16 +224,17 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-bold tracking-tight">Gizlets &amp; Store Featured</h1>
+          <h1 className="text-lg font-bold tracking-tight">{t("gizlets.title")}</h1>
           <p className="text-xs text-muted-foreground">
-            Click any row to inspect releases, adjust visibility, toggle <code>awesome</code>, or edit live D1{" "}
-            <code>collections</code>.
+            {t("gizlets.subtitlePrefix")}
+            <code>awesome</code>
+            {t("gizlets.subtitleSuffix")}
           </p>
         </div>
         <Tabs value={tab} onValueChange={setTab}>
           <TabsList>
-            <TabsTrigger value="all">All Gizlets ({data?.gizlets.length ?? 0})</TabsTrigger>
-            <TabsTrigger value="featured">Store Featured</TabsTrigger>
+            <TabsTrigger value="all">{t("gizlets.tab.all", { n: data?.gizlets.length ?? 0 })}</TabsTrigger>
+            <TabsTrigger value="featured">{t("gizlets.tab.featured")}</TabsTrigger>
           </TabsList>
         </Tabs>
       </div>
@@ -240,43 +245,43 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search repo, name, owner, app_id…"
+              placeholder={t("gizlets.searchPlaceholder")}
               className="w-64"
             />
             <div className="flex flex-wrap gap-1">
               {(["", "listed", "published", "unpublished", "blocked"] as const).map((v) => (
                 <Button key={v || "all"} size="sm" variant={visFilter === v ? "default" : "outline"} onClick={() => setVisFilter(v)}>
-                  {v || "All"}
+                  {v ? tEnum("vis", v) : t("common.all")}
                 </Button>
               ))}
             </div>
-            <NativeSelect value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} aria-label="Filter kind">
-              <option value="">All kinds</option>
-              <option value="app">app</option>
-              <option value="service">service</option>
-              <option value="runtime">runtime</option>
+            <NativeSelect value={kindFilter} onChange={(e) => setKindFilter(e.target.value)} aria-label={t("gizlets.filter.kindAria")}>
+              <option value="">{t("gizlets.filter.allKinds")}</option>
+              <option value="app">{tEnum("kind", "app")}</option>
+              <option value="service">{tEnum("kind", "service")}</option>
+              <option value="runtime">{tEnum("kind", "runtime")}</option>
             </NativeSelect>
-            <NativeSelect value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} aria-label="Filter source">
-              <option value="">All sources</option>
-              <option value="github">github</option>
-              <option value="hosted">hosted</option>
+            <NativeSelect value={sourceFilter} onChange={(e) => setSourceFilter(e.target.value)} aria-label={t("gizlets.filter.sourceAria")}>
+              <option value="">{t("gizlets.filter.allSources")}</option>
+              <option value="github">{tEnum("source", "github")}</option>
+              <option value="hosted">{tEnum("source", "hosted")}</option>
             </NativeSelect>
-            <NativeSelect value={warnFilter} onChange={(e) => setWarnFilter(e.target.value)} aria-label="Filter warnings">
-              <option value="">Warnings: any</option>
-              <option value="1">Has warnings</option>
-              <option value="0">Clean (0 warnings)</option>
+            <NativeSelect value={warnFilter} onChange={(e) => setWarnFilter(e.target.value)} aria-label={t("gizlets.filter.warningsAria")}>
+              <option value="">{t("gizlets.filter.warningsAny")}</option>
+              <option value="1">{t("gizlets.filter.warningsYes")}</option>
+              <option value="0">{t("gizlets.filter.warningsNo")}</option>
             </NativeSelect>
-            <NativeSelect value={publishFilter} onChange={(e) => setPublishFilter(e.target.value)} aria-label="Filter publish">
-              <option value="">Publish: any</option>
-              <option value="1">Opted in</option>
-              <option value="0">Opted out (publish=false)</option>
+            <NativeSelect value={publishFilter} onChange={(e) => setPublishFilter(e.target.value)} aria-label={t("gizlets.filter.publishAria")}>
+              <option value="">{t("gizlets.filter.publishAny")}</option>
+              <option value="1">{t("gizlets.filter.publishYes")}</option>
+              <option value="0">{t("gizlets.filter.publishNo")}</option>
             </NativeSelect>
-            <NativeSelect value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort">
-              <option value="updated">Sort: Updated</option>
-              <option value="flame">Sort: Flame</option>
-              <option value="downloads">Sort: Downloads</option>
-              <option value="score">Sort: Score</option>
-              <option value="name">Sort: Name</option>
+            <NativeSelect value={sort} onChange={(e) => setSort(e.target.value)} aria-label={t("gizlets.sort.aria")}>
+              <option value="updated">{t("gizlets.sort.updated")}</option>
+              <option value="flame">{t("gizlets.sort.flame")}</option>
+              <option value="downloads">{t("gizlets.sort.downloads")}</option>
+              <option value="score">{t("gizlets.sort.score")}</option>
+              <option value="name">{t("gizlets.sort.name")}</option>
             </NativeSelect>
           </div>
 
@@ -294,13 +299,13 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               {isLoading ? (
                 <tr>
                   <Td colSpan={columns.length} className="py-8 text-center text-muted-foreground">
-                    Loading gizlets…
+                    {t("gizlets.loading")}
                   </Td>
                 </tr>
               ) : table.getRowModel().rows.length === 0 ? (
                 <tr>
                   <Td colSpan={columns.length} className="py-8 text-center text-muted-foreground">
-                    No gizlets match the current filters.
+                    {t("gizlets.empty")}
                   </Td>
                 </tr>
               ) : (
@@ -339,6 +344,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
 function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmin: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { t, tEnum } = useI18n();
 
   const { data, isLoading } = useQuery({
     queryKey: ["gizlet-detail", repo],
@@ -374,25 +380,25 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
         },
       }),
     onSuccess: () => {
-      toast(`Updated visibility for ${repo}`);
+      toast(t("gizlets.toast.visUpdated", { repo }));
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
       void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update visibility", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.visFailed"), "error"),
   });
 
   const awesomeMut = useMutation({
     mutationFn: (on: boolean) =>
       apiFetch(`/api/v1/gizlets/${repo}/marks/awesome`, { method: on ? "PUT" : "DELETE", body: on ? {} : undefined }),
     onSuccess: (_res, on) => {
-      toast(on ? `Marked ${repo} awesome` : `Removed awesome from ${repo}`);
+      toast(on ? t("gizlets.toast.awesomeAdded", { repo }) : t("gizlets.toast.awesomeRemoved", { repo }));
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
       void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update mark", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.markFailed"), "error"),
   });
 
   const noteMut = useMutation({
@@ -400,23 +406,23 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
       apiFetch("/api/v1/notes", { method: "POST", body: { target_type: "gizlet", target_id: repo, body: noteBody } }),
     onSuccess: () => {
       setNoteBody("");
-      toast("Added operator note");
+      toast(t("gizlets.toast.noteAdded"));
       void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to add note", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.noteFailed"), "error"),
   });
 
   const deleteMut = useMutation({
     mutationFn: () => apiFetch(`/api/v1/gizlets/${repo}`, { method: "DELETE" }),
     onSuccess: () => {
-      toast(`Permanently deleted ${repo}`);
+      toast(t("gizlets.toast.deleted", { repo }));
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
       void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["overview"] });
       setDeleteDialog(false);
       onClose();
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Delete failed", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.deleteFailed"), "error"),
   });
 
   const g = data?.gizlet;
@@ -430,48 +436,60 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
               <DialogTitle className="truncate text-sm font-semibold">{g?.name ?? repo}</DialogTitle>
               <DialogDescription className="truncate font-mono text-[11px]">{repo}</DialogDescription>
             </div>
-            <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close">
+            <Button variant="ghost" size="icon" onClick={onClose} aria-label={t("common.close")}>
               <X className="h-4 w-4" />
             </Button>
           </div>
 
           <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5">
             {isLoading || !g ? (
-              <div className="py-10 text-center text-xs text-muted-foreground">Loading details…</div>
+              <div className="py-10 text-center text-xs text-muted-foreground">{t("gizlets.inspector.loading")}</div>
             ) : (
               <>
                 <div className="flex flex-wrap gap-1.5">
-                  {visBadge(g.visibility)}
-                  <Badge>{g.kind}</Badge>
+                  {visBadge(g.visibility, tEnum("vis", g.visibility))}
+                  <Badge>{tEnum("kind", g.kind)}</Badge>
                   {g.version && <Badge className="font-mono">v{g.version}</Badge>}
-                  <Badge className="font-mono">{g.source}</Badge>
-                  <Badge className="tnum font-mono">score {g.score}</Badge>
-                  <Badge className="tnum font-mono">flame {g.flame}</Badge>
+                  <Badge className="font-mono">{tEnum("source", g.source)}</Badge>
+                  <Badge className="tnum font-mono">{t("gizlets.inspector.score", { n: g.score })}</Badge>
+                  <Badge className="tnum font-mono">{t("gizlets.inspector.flame", { n: g.flame })}</Badge>
                 </div>
 
                 <div className="flex flex-col gap-2 rounded-md border border-border p-3">
-                  <label className="text-xs font-medium">Visibility</label>
+                  <label className="text-xs font-medium">{t("gizlets.inspector.visibility")}</label>
                   <NativeSelect value={vis} onChange={(e) => setVis(e.target.value)} disabled={g.visibility === "blocked" && !isAdmin}>
-                    <option value="auto">auto (checks determine visibility)</option>
-                    <option value="listed">listed (approved for handheld store)</option>
-                    <option value="published">published (web only)</option>
-                    <option value="unpublished">unpublished (takedown)</option>
-                    {isAdmin && <option value="blocked">blocked (malware / purge R2)</option>}
+                    <option value="auto">{t("gizlets.inspector.visAuto")}</option>
+                    <option value="listed">{t("gizlets.inspector.visListed")}</option>
+                    <option value="published">{t("gizlets.inspector.visPublished")}</option>
+                    <option value="unpublished">{t("gizlets.inspector.visUnpublished")}</option>
+                    {isAdmin && <option value="blocked">{t("gizlets.inspector.visBlocked")}</option>}
                   </NativeSelect>
 
-                  <label className="mt-1 text-xs font-medium">Reason / Audit Note</label>
-                  <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Editorial approval / DMCA-2026-..." />
+                  <label className="mt-1 text-xs font-medium">{t("gizlets.inspector.reasonLabel")}</label>
+                  <Input
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder={t("gizlets.inspector.reasonPlaceholder")}
+                  />
 
                   {(vis === "unpublished" || vis === "blocked") && (
                     <div className="mt-1 flex flex-col gap-2 rounded-md border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-900/50 dark:bg-amber-950/30">
                       <label className="flex items-center gap-2 text-xs font-medium">
                         <input type="checkbox" checked={dmca} onChange={(e) => setDmca(e.target.checked)} />
-                        Record as DMCA takedown (counts toward 3-strike policy)
+                        {t("gizlets.inspector.dmcaCheckbox")}
                       </label>
                       {dmca && (
                         <div className="grid grid-cols-2 gap-2">
-                          <Input value={claimant} onChange={(e) => setClaimant(e.target.value)} placeholder="Claimant" />
-                          <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="Case reference" />
+                          <Input
+                            value={claimant}
+                            onChange={(e) => setClaimant(e.target.value)}
+                            placeholder={t("gizlets.inspector.claimantPlaceholder")}
+                          />
+                          <Input
+                            value={reference}
+                            onChange={(e) => setReference(e.target.value)}
+                            placeholder={t("gizlets.inspector.refPlaceholder")}
+                          />
                         </div>
                       )}
                     </div>
@@ -479,26 +497,28 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
 
                   <div className="flex justify-end pt-1">
                     <Button variant="default" size="sm" disabled={visMut.isPending} onClick={() => visMut.mutate()}>
-                      Save Visibility
+                      {t("gizlets.inspector.saveVisibility")}
                     </Button>
                   </div>
                 </div>
 
                 <div className="flex items-center justify-between rounded-md border border-border px-3.5 py-2.5">
                   <div>
-                    <div className="text-xs font-semibold">Awesome Mark</div>
-                    <div className="text-[11px] text-muted-foreground">Adds +10 score and +100 Fame once when listed</div>
+                    <div className="text-xs font-semibold">{t("gizlets.inspector.awesomeTitle")}</div>
+                    <div className="text-[11px] text-muted-foreground">{t("gizlets.inspector.awesomeDesc")}</div>
                   </div>
                   <Switch
                     checked={g.awesome}
                     disabled={awesomeMut.isPending}
                     onCheckedChange={(checked) => awesomeMut.mutate(checked)}
-                    aria-label="Toggle awesome mark"
+                    aria-label={t("gizlets.inspector.awesomeAria")}
                   />
                 </div>
 
                 <div>
-                  <h4 className="mb-1.5 text-xs font-semibold">Recent Releases ({data.releases.length})</h4>
+                  <h4 className="mb-1.5 text-xs font-semibold">
+                    {t("gizlets.inspector.recentReleases", { n: data.releases.length })}
+                  </h4>
                   <div className="flex flex-col gap-1.5">
                     {data.releases.slice(0, 6).map((rel) => (
                       <div key={rel.tag} className="rounded-md border border-border bg-sidebar p-2.5 text-xs">
@@ -506,21 +526,23 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                           <span className="font-mono font-semibold">{rel.tag}</span>
                           <div className="flex items-center gap-1">
                             <Badge variant={rel.status === "ready" ? "success" : rel.status === "failed" ? "destructive" : "warning"}>
-                              {rel.status}
+                              {tEnum("relStatus", rel.status)}
                             </Badge>
                             {rel.scan && (
-                              <Badge variant={rel.scan.result === "clean" ? "info" : "destructive"}>{rel.scan.result}</Badge>
+                              <Badge variant={rel.scan.result === "clean" ? "info" : "destructive"}>
+                                {tEnum("scan", rel.scan.result)}
+                              </Badge>
                             )}
                           </div>
                         </div>
                         {rel.warnings.length > 0 && (
                           <div className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
-                            Warnings: {rel.warnings.join("; ")}
+                            {t("gizlets.inspector.warningsPrefix", { list: rel.warnings.join("; ") })}
                           </div>
                         )}
                         {rel.error && <div className="mt-1 text-[11px] text-red-600 dark:text-red-400">{rel.error}</div>}
                         <div className="mt-1 font-mono text-[10.5px] text-muted-foreground">
-                          {rel.packages.length} package(s) · rev {rel.revision}
+                          {t("gizlets.inspector.pkgMeta", { n: rel.packages.length, rev: rel.revision })}
                         </div>
                       </div>
                     ))}
@@ -528,12 +550,12 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                 </div>
 
                 <div>
-                  <h4 className="mb-1.5 text-xs font-semibold">Operator Notes ({data.notes.length})</h4>
+                  <h4 className="mb-1.5 text-xs font-semibold">{t("gizlets.inspector.notes", { n: data.notes.length })}</h4>
                   <div className="flex gap-1.5">
                     <Input
                       value={noteBody}
                       onChange={(e) => setNoteBody(e.target.value)}
-                      placeholder="Add internal review note…"
+                      placeholder={t("gizlets.inspector.notePlaceholder")}
                     />
                     <Button
                       size="sm"
@@ -541,7 +563,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                       disabled={!noteBody.trim() || noteMut.isPending}
                       onClick={() => noteMut.mutate()}
                     >
-                      Add
+                      {t("common.add")}
                     </Button>
                   </div>
                   <div className="mt-2 flex flex-col gap-1.5">
@@ -559,14 +581,19 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
 
                 {isAdmin && (
                   <div className="rounded-md border border-red-200 bg-red-50/70 p-3 dark:border-red-900/50 dark:bg-red-950/30">
-                    <div className="text-xs font-semibold text-red-700 dark:text-red-400">Danger Zone (Admin Only)</div>
+                    <div className="text-xs font-semibold text-red-700 dark:text-red-400">
+                      {t("gizlets.inspector.dangerZone")}
+                    </div>
                     <p className="mt-1 text-[11px] text-muted-foreground">
-                      Permanently deletes R2 artifacts and records <code>{repo}</code> in <code>deleted_gizlets</code>{" "}
-                      to block re-indexing.
+                      {t("gizlets.inspector.dangerPrefix")}
+                      <code>{repo}</code>
+                      {t("gizlets.inspector.dangerMid")}
+                      <code>deleted_gizlets</code>
+                      {t("gizlets.inspector.dangerSuffix")}
                     </p>
                     <Button variant="destructive" size="sm" className="mt-2" onClick={() => setDeleteDialog(true)}>
                       <Trash2 className="h-3.5 w-3.5" />
-                      Delete Permanently
+                      {t("gizlets.inspector.deletePermanently")}
                     </Button>
                   </div>
                 )}
@@ -578,9 +605,11 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
 
       <Dialog open={deleteDialog} onOpenChange={setDeleteDialog}>
         <DialogContent>
-          <DialogTitle>Permanently delete {repo}?</DialogTitle>
+          <DialogTitle>{t("gizlets.inspector.deleteTitle", { repo })}</DialogTitle>
           <DialogDescription>
-            Type <code>{repo}</code> to confirm permanent deletion and R2 cleanup.
+            {t("gizlets.inspector.deleteDescPrefix")}
+            <code>{repo}</code>
+            {t("gizlets.inspector.deleteDescSuffix")}
           </DialogDescription>
           <Input
             className="mt-3 font-mono"
@@ -590,14 +619,14 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
           />
           <div className="mt-4 flex justify-end gap-2">
             <Button variant="outline" onClick={() => setDeleteDialog(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button
               variant="destructive"
               disabled={confirmRepo.trim() !== repo || deleteMut.isPending}
               onClick={() => deleteMut.mutate()}
             >
-              Confirm Permanent Delete
+              {t("gizlets.inspector.confirmDelete")}
             </Button>
           </div>
         </DialogContent>
@@ -620,6 +649,7 @@ function normalizeRepoPath(raw: string): string | null {
 function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { locale, t } = useI18n();
   const [repoInput, setRepoInput] = React.useState("");
   const [noteInput, setNoteInput] = React.useState("");
 
@@ -631,7 +661,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
   const addAwesomeMut = useMutation({
     mutationFn: () => {
       const key = normalizeRepoPath(repoInput);
-      if (!key) throw new Error("Enter a valid repo (e.g. gizlet/overeaten or gizlet.io/owner/slug)");
+      if (!key) throw new Error(t("gizlets.featured.invalidRepo"));
       return apiFetch(`/api/v1/gizlets/${key}/marks/awesome`, {
         method: "PUT",
         body: { note: noteInput.trim() || undefined },
@@ -640,24 +670,24 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
     onSuccess: () => {
       setRepoInput("");
       setNoteInput("");
-      toast("Added awesome mark (now live in Store Featured)");
+      toast(t("gizlets.featured.toast.added"));
       void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to add awesome mark", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.featured.toast.addFailed"), "error"),
   });
 
   const removeAwesomeMut = useMutation({
     mutationFn: (repo: string) => apiFetch(`/api/v1/gizlets/${repo}/marks/awesome`, { method: "DELETE" }),
     onSuccess: (_res, repo) => {
-      toast(`Removed awesome mark from ${repo}`);
+      toast(t("gizlets.featured.toast.removed", { repo }));
       void qc.invalidateQueries({ queryKey: ["featured"] });
       void qc.invalidateQueries({ queryKey: ["gizlets"] });
     },
-    onError: (err) => toast(err instanceof Error ? err.message : "Failed to remove awesome mark", "error"),
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.featured.toast.removeFailed"), "error"),
   });
 
-  if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">Loading Awesome Featured shelf…</div>;
+  if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">{t("gizlets.featured.loading")}</div>;
 
   const items = data?.gizlets ?? [];
 
@@ -666,10 +696,15 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
       <Card>
         <CardHeader>
           <div>
-            <CardTitle>Store Featured (Awesome Marks · {items.length})</CardTitle>
+            <CardTitle>{t("gizlets.featured.title", { n: items.length })}</CardTitle>
             <CardDescription>
-              <code>gizlet.io</code> Hero and Staff Picks are dynamically generated from listed{" "}
-              <code>awesome</code>-marked gizlets ordered by unified default rank (<code>flame</code> + freshness + recency).
+              {t("gizlets.featured.descPrefix")}
+              <code>gizlet.io</code>
+              {t("gizlets.featured.descMid1")}
+              <code>awesome</code>
+              {t("gizlets.featured.descMid2")}
+              <code>flame</code>
+              {t("gizlets.featured.descSuffix")}
             </CardDescription>
           </div>
         </CardHeader>
@@ -677,13 +712,13 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
           <Input
             value={repoInput}
             onChange={(e) => setRepoInput(e.target.value)}
-            placeholder="gizlet/overeaten or gizlet.io/owner/slug"
+            placeholder={t("gizlets.featured.repoPlaceholder")}
             className="w-72 font-mono"
           />
           <Input
             value={noteInput}
             onChange={(e) => setNoteInput(e.target.value)}
-            placeholder="Curator note (optional)"
+            placeholder={t("gizlets.featured.notePlaceholder")}
             className="w-64"
           />
           <Button
@@ -692,7 +727,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
             onClick={() => addAwesomeMut.mutate()}
           >
             <Plus className="h-3.5 w-3.5" />
-            Add Awesome Mark
+            {t("gizlets.featured.addBtn")}
           </Button>
         </CardContent>
       </Card>
@@ -701,20 +736,22 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
         <thead>
           <tr>
             <Th className="w-12">#</Th>
-            <Th>Gizlet</Th>
-            <Th>Category / Platform</Th>
-            <Th className="text-right">Flame</Th>
-            <Th className="text-right">Rank Score</Th>
-            <Th>Curator Note</Th>
-            <Th>Featured Since</Th>
-            <Th className="text-right">Action</Th>
+            <Th>{t("gizlets.col.gizlet")}</Th>
+            <Th>{t("gizlets.featured.col.categoryPlatform")}</Th>
+            <Th className="text-right">{t("gizlets.col.flame")}</Th>
+            <Th className="text-right">{t("gizlets.featured.col.rankScore")}</Th>
+            <Th>{t("gizlets.featured.col.curatorNote")}</Th>
+            <Th>{t("gizlets.featured.col.featuredSince")}</Th>
+            <Th className="text-right">{t("common.action")}</Th>
           </tr>
         </thead>
         <tbody>
           {items.length === 0 ? (
             <tr>
               <Td colSpan={8} className="py-8 text-center text-muted-foreground">
-                No listed gizlets currently have the <code>awesome</code> mark. Add one above to curate Store Featured.
+                {t("gizlets.featured.emptyPrefix")}
+                <code>awesome</code>
+                {t("gizlets.featured.emptySuffix")}
               </Td>
             </tr>
           ) : (
@@ -742,7 +779,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
                 <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
                 <Td className="text-right font-mono text-muted-foreground">{g.rank_score.toFixed(1)}</Td>
                 <Td className="max-w-[220px] truncate text-muted-foreground">{g.awesome_note ?? "—"}</Td>
-                <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.featured_at)}</Td>
+                <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.featured_at, locale)}</Td>
                 <Td className="text-right">
                   <Button
                     size="sm"
@@ -751,7 +788,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
                     onClick={() => removeAwesomeMut.mutate(g.repo)}
                   >
                     <Trash2 className="h-3 w-3" />
-                    Unfeature
+                    {t("gizlets.featured.unfeature")}
                   </Button>
                 </Td>
               </tr>

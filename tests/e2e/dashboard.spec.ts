@@ -181,4 +181,62 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.getByRole("tab", { name: /Audit Log/i }).click();
     await expect(page.getByText("blog.publish")).toBeVisible();
   });
+
+  test("language switcher toggles Chinese and English across auth guard and dashboard pages and persists across reload", async ({
+    page,
+    request,
+    browser,
+  }) => {
+    // 1. Signed-out guard switches immediately to Chinese and appends lang=zh-CN to login URL
+    await page.goto("/overview");
+    await expect(page.getByRole("heading", { name: "Sign in to Gizlet Console" })).toBeVisible();
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "登录 Gizlet 控制台" })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+    const zhLoginHref = await page.getByRole("link", { name: /前往 gizlet\.io 登录/ }).getAttribute("href");
+    expect(zhLoginHref).toContain("https://gizlet.io/login?next=");
+    expect(zhLoginHref).toContain("&lang=zh-CN");
+
+    // Persistence across reload
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "登录 Gizlet 控制台" })).toBeVisible();
+
+    // 2. Authenticated dashboard renders Chinese across every workspace
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_zh_admin", name: "Lin Admin", email: "lin@e2e.test", handle: "lin", roles: ["admin"] },
+    });
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/overview");
+    await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "应用与商店精选", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "博客管理", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "用户、角色与声望", exact: true })).toBeVisible();
+
+    await page.getByRole("button", { name: "应用与商店精选", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "应用与商店精选" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "商店精选" })).toBeVisible();
+
+    await page.getByRole("button", { name: "博客管理", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "博客内容管理" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "新建文章" })).toBeVisible();
+
+    await page.getByRole("button", { name: "系统健康与审计日志", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "系统健康与审计日志" })).toBeVisible();
+
+    // Switch back to EN live
+    await page.getByRole("button", { name: "EN", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "System Health & Audit Log" })).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+
+    // 3. Fresh browser with zh-CN locale automatically opens in Chinese without clicking
+    const zhCtx = await browser.newContext({ locale: "zh-CN", baseURL: origin });
+    const zhPage = await zhCtx.newPage();
+    await zhPage.goto("/overview");
+    await expect(zhPage.getByRole("heading", { name: "登录 Gizlet 控制台" })).toBeVisible();
+    await zhCtx.close();
+  });
 });

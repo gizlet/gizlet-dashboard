@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -78,6 +79,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
   const [targetIdFilter, setTargetIdFilter] = React.useState("");
   const [auditOffset, setAuditOffset] = React.useState(0);
   const [expandedId, setExpandedId] = React.useState<number | null>(null);
+  const { locale, t, tEnum } = useI18n();
 
   React.useEffect(() => {
     setAuditOffset(0);
@@ -106,82 +108,86 @@ export function OpsPage({ session }: { session: SessionInfo }) {
     enabled: tab === "audit" || !canSeeHealth,
   });
 
+  const auditCount = auditData?.logs.length ?? 0;
+  const rangeFrom = auditCount === 0 ? 0 : auditOffset + 1;
+  const rangeTo = auditOffset + auditCount;
+
   return (
     <div className="flex flex-col gap-4">
       <div>
-        <h1 className="text-lg font-bold tracking-tight">System Health & Audit Log</h1>
+        <h1 className="text-lg font-bold tracking-tight">{t("ops.title")}</h1>
         <p className="text-xs text-muted-foreground">
-          {canSeeHealth
-            ? "Platform release manifests, cleanup queues, 24h regional availability strips, and immutable operator audit log."
-            : "Immutable audit trail of your staff operations."}
+          {canSeeHealth ? t("ops.subtitleHealth") : t("ops.subtitleAuditOnly")}
         </p>
       </div>
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as "health" | "audit")} className="flex flex-col gap-4">
         <TabsList className="w-fit">
-          {canSeeHealth && <TabsTrigger value="health">System Health</TabsTrigger>}
-          <TabsTrigger value="audit">{session.abilities.audit_all ? "Audit Log (All)" : "My Audit Log"}</TabsTrigger>
+          {canSeeHealth && <TabsTrigger value="health">{t("ops.tab.health")}</TabsTrigger>}
+          <TabsTrigger value="audit">
+            {session.abilities.audit_all ? t("ops.tab.auditAll") : t("ops.tab.auditMine")}
+          </TabsTrigger>
         </TabsList>
 
         {canSeeHealth && (
           <TabsContent value="health" className="flex flex-col gap-4">
             {loadingHealth ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">Loading system health…</div>
+              <div className="py-8 text-center text-xs text-muted-foreground">{t("ops.health.loading")}</div>
             ) : (
               <>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <Card>
                     <CardHeader>
-                      <CardTitle>Gizlet OS Stable</CardTitle>
-                      {healthData?.releases.os.stable?.signed && <Badge variant="success">signed</Badge>}
+                      <CardTitle>{t("ops.health.osStable")}</CardTitle>
+                      {healthData?.releases.os.stable?.signed && <Badge variant="success">{t("ops.health.signed")}</Badge>}
                     </CardHeader>
                     <CardContent>
                       <div className="font-mono text-base font-bold">
                         {healthData?.releases.os.stable?.tag ?? "—"}
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                        {formatRelative(healthData?.releases.os.stable?.uploaded_at)}
+                        {formatRelative(healthData?.releases.os.stable?.uploaded_at, locale)}
                       </div>
                     </CardContent>
                   </Card>
 
                   <Card>
                     <CardHeader>
-                      <CardTitle>Gizlet OS Dev</CardTitle>
-                      {healthData?.releases.os.dev?.signed && <Badge variant="info">signed</Badge>}
+                      <CardTitle>{t("ops.health.osDev")}</CardTitle>
+                      {healthData?.releases.os.dev?.signed && <Badge variant="info">{t("ops.health.signed")}</Badge>}
                     </CardHeader>
                     <CardContent>
                       <div className="font-mono text-base font-bold">{healthData?.releases.os.dev?.tag ?? "—"}</div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                        {formatRelative(healthData?.releases.os.dev?.uploaded_at)}
+                        {formatRelative(healthData?.releases.os.dev?.uploaded_at, locale)}
                       </div>
                     </CardContent>
                   </Card>
 
                   <Card>
                     <CardHeader>
-                      <CardTitle>macOS App</CardTitle>
-                      {healthData?.releases.macos?.signed && <Badge variant="success">signed</Badge>}
+                      <CardTitle>{t("ops.health.macos")}</CardTitle>
+                      {healthData?.releases.macos?.signed && <Badge variant="success">{t("ops.health.signed")}</Badge>}
                     </CardHeader>
                     <CardContent>
                       <div className="font-mono text-base font-bold">{healthData?.releases.macos?.tag ?? "—"}</div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                        {formatRelative(healthData?.releases.macos?.uploaded_at)}
+                        {formatRelative(healthData?.releases.macos?.uploaded_at, locale)}
                       </div>
                     </CardContent>
                   </Card>
 
                   <Card>
                     <CardHeader>
-                      <CardTitle>Windows App</CardTitle>
-                      {healthData?.releases.windows?.signed && <Badge variant="success">signed</Badge>}
+                      <CardTitle>{t("ops.health.windows")}</CardTitle>
+                      {healthData?.releases.windows?.signed && <Badge variant="success">{t("ops.health.signed")}</Badge>}
                     </CardHeader>
                     <CardContent>
                       <div className="font-mono text-base font-bold">
                         {healthData?.releases.windows?.tag ?? healthData?.releases.windows?.version ?? "—"}
                       </div>
                       <div className="mt-1 font-mono text-[11px] text-muted-foreground">
-                        {formatRelative(healthData?.releases.windows?.uploaded_at)}
+                        {formatRelative(healthData?.releases.windows?.uploaded_at, locale)}
                       </div>
                     </CardContent>
                   </Card>
@@ -190,16 +196,16 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                 <Card>
                   <CardHeader>
                     <div>
-                      <CardTitle>Cleanup & Storage Queues</CardTitle>
-                      <CardDescription>Pending async deletions across Neon PG, D1, and gizlet-cloud R2</CardDescription>
+                      <CardTitle>{t("ops.health.cleanupTitle")}</CardTitle>
+                      <CardDescription>{t("ops.health.cleanupDesc")}</CardDescription>
                     </div>
                     <Badge variant={healthData?.cloud_bucket.reachable ? "success" : "destructive"} dot>
-                      R2 Cloud {healthData?.cloud_bucket.reachable ? "reachable" : "unreachable"}
+                      {healthData?.cloud_bucket.reachable ? t("ops.health.r2Reachable") : t("ops.health.r2Unreachable")}
                     </Badge>
                   </CardHeader>
                   <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <div className="rounded-md border border-border bg-sidebar p-3">
-                      <div className="text-[11px] text-muted-foreground">Cloud Trash Queue</div>
+                      <div className="text-[11px] text-muted-foreground">{t("ops.health.cloudTrash")}</div>
                       <div className="mt-1 font-mono text-lg font-bold">
                         {healthData?.cleanup.cloud_trash_count ?? 0}
                       </div>
@@ -208,18 +214,18 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                       </div>
                     </div>
                     <div className="rounded-md border border-border bg-sidebar p-3">
-                      <div className="text-[11px] text-muted-foreground">Account Deletion Cleanup</div>
+                      <div className="text-[11px] text-muted-foreground">{t("ops.health.accountCleanup")}</div>
                       <div className="mt-1 font-mono text-lg font-bold">
                         {healthData?.cleanup.deletion_cleanup_count ?? 0}
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground">pending PG retry rows</div>
+                      <div className="font-mono text-[11px] text-muted-foreground">{t("ops.health.pendingPg")}</div>
                     </div>
                     <div className="rounded-md border border-border bg-sidebar p-3">
-                      <div className="text-[11px] text-muted-foreground">Deleted Gizlets Pending R2 Purge</div>
+                      <div className="text-[11px] text-muted-foreground">{t("ops.health.deletedGizlets")}</div>
                       <div className="mt-1 font-mono text-lg font-bold">
                         {healthData?.cleanup.deleted_gizlets_pending_purge ?? 0}
                       </div>
-                      <div className="font-mono text-[11px] text-muted-foreground">awaiting cron purge</div>
+                      <div className="font-mono text-[11px] text-muted-foreground">{t("ops.health.awaitingCron")}</div>
                     </div>
                   </CardContent>
                 </Card>
@@ -227,8 +233,8 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                 <Card>
                   <CardHeader>
                     <div>
-                      <CardTitle>24h Regional Availability Probes (STATUS_DB)</CardTitle>
-                      <CardDescription>Hourly probe status across US / JP / CN for gizlet.io and gizlet.cc</CardDescription>
+                      <CardTitle>{t("ops.health.probesTitle")}</CardTitle>
+                      <CardDescription>{t("ops.health.probesDesc")}</CardDescription>
                     </div>
                   </CardHeader>
                   <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -248,7 +254,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                                 r.uptime_pct === null ? "default" : r.uptime_pct >= 99 ? "success" : "warning"
                               }
                             >
-                              {r.uptime_pct !== null ? `${r.uptime_pct}%` : "no data"}
+                              {r.uptime_pct !== null ? `${r.uptime_pct}%` : t("common.noData")}
                             </Badge>
                           </div>
                         </div>
@@ -256,7 +262,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                           {r.hours.map((h) => (
                             <div
                               key={h.hour}
-                              title={`${formatDateTime(h.hour)} · ${h.status}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
+                              title={`${formatDateTime(h.hour)} · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
                               className={`h-5 rounded-[2px] ${
                                 h.status === "ok"
                                   ? "bg-emerald-500"
@@ -284,14 +290,14 @@ export function OpsPage({ session }: { session: SessionInfo }) {
               <Input
                 value={actorFilter}
                 onChange={(e) => setActorFilter(e.target.value)}
-                placeholder="Filter by actor email / id…"
+                placeholder={t("ops.audit.filterActor")}
                 className="w-48"
               />
             )}
             <Input
               value={actionFilter}
               onChange={(e) => setActionFilter(e.target.value)}
-              placeholder="Action (e.g. role.grant)…"
+              placeholder={t("ops.audit.filterAction")}
               className="w-44 font-mono"
             />
             <NativeSelect
@@ -299,17 +305,17 @@ export function OpsPage({ session }: { session: SessionInfo }) {
               onChange={(e) => setTargetTypeFilter(e.target.value)}
               className="w-36"
             >
-              <option value="">All target types</option>
-              {TARGET_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
+              <option value="">{t("ops.audit.allTargets")}</option>
+              {TARGET_TYPES.map((target) => (
+                <option key={target} value={target}>
+                  {target}
                 </option>
               ))}
             </NativeSelect>
             <Input
               value={targetIdFilter}
               onChange={(e) => setTargetIdFilter(e.target.value)}
-              placeholder="Target ID…"
+              placeholder={t("ops.audit.filterTargetId")}
               className="w-44 font-mono"
             />
           </div>
@@ -318,24 +324,24 @@ export function OpsPage({ session }: { session: SessionInfo }) {
             <thead>
               <tr>
                 <Th className="w-8" />
-                <Th>Time</Th>
-                <Th>Actor</Th>
-                <Th>Action</Th>
-                <Th>Target</Th>
-                <Th>Reason</Th>
+                <Th>{t("common.time")}</Th>
+                <Th>{t("ops.audit.col.actor")}</Th>
+                <Th>{t("common.action")}</Th>
+                <Th>{t("ops.audit.col.target")}</Th>
+                <Th>{t("ops.audit.col.reason")}</Th>
               </tr>
             </thead>
             <tbody>
               {loadingAudit ? (
                 <tr>
                   <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    Loading audit log…
+                    {t("ops.audit.loading")}
                   </Td>
                 </tr>
               ) : (auditData?.logs ?? []).length === 0 ? (
                 <tr>
                   <Td colSpan={6} className="py-8 text-center text-muted-foreground">
-                    No audit entries match the current filter.
+                    {t("ops.audit.empty")}
                   </Td>
                 </tr>
               ) : (
@@ -356,7 +362,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                         <Td>
                           <div className="font-medium">{row.actor_email ?? row.actor_type}</div>
                           <div className="font-mono text-[10.5px] text-muted-foreground">
-                            {row.actor_type} · {row.actor_roles.join(", ")}
+                            {row.actor_type} · {row.actor_roles.map((r) => tEnum("role", r)).join(", ")}
                           </div>
                         </Td>
                         <Td>
@@ -380,7 +386,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                               <div>
                                 <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                  Before
+                                  {t("ops.audit.before")}
                                 </div>
                                 <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
                                   {row.before === null ? "null" : JSON.stringify(row.before, null, 2)}
@@ -388,7 +394,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                               </div>
                               <div>
                                 <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
-                                  After
+                                  {t("ops.audit.after")}
                                 </div>
                                 <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2 font-mono text-[11px]">
                                   {row.after === null ? "null" : JSON.stringify(row.after, null, 2)}
@@ -407,8 +413,11 @@ export function OpsPage({ session }: { session: SessionInfo }) {
 
           <div className="flex items-center justify-between text-xs text-muted-foreground">
             <span className="font-mono">
-              Showing {auditOffset + 1}–{auditOffset + (auditData?.logs.length ?? 0)}
-              {auditData?.more ? "+" : ""}
+              {t("ops.audit.showing", {
+                from: rangeFrom,
+                to: rangeTo,
+                more: auditData?.more ? "+" : "",
+              })}
             </span>
             <div className="flex items-center gap-2">
               <Button
@@ -417,7 +426,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                 disabled={auditOffset === 0 || loadingAudit}
                 onClick={() => setAuditOffset((o) => Math.max(0, o - AUDIT_PAGE_SIZE))}
               >
-                Previous
+                {t("common.previous")}
               </Button>
               <Button
                 size="sm"
@@ -425,7 +434,7 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                 disabled={!auditData?.more || loadingAudit}
                 onClick={() => setAuditOffset((o) => o + AUDIT_PAGE_SIZE)}
               >
-                Next
+                {t("common.next")}
               </Button>
             </div>
           </div>
