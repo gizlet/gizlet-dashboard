@@ -1,6 +1,4 @@
 import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
-import { betterAuth, type BetterAuthOptions } from "better-auth";
-import { bearer } from "better-auth/plugins/bearer";
 import { Pool } from "pg";
 import type { Context } from "hono";
 import type { Env } from "./env.ts";
@@ -60,34 +58,126 @@ export async function isValidAdminToken(headers: Headers, env: Pick<Env, "ADMIN_
   return timingSafeEqual(got, env.ADMIN_TOKEN);
 }
 
-/** Read-only Better Auth instance sharing gizlet.io's BETTER_AUTH_SECRET and Neon PG pool. */
-export function verifyAuthOptions(env: Pick<Env, "SITE_ORIGIN" | "DASHBOARD_ORIGIN" | "BETTER_AUTH_SECRET">, pool: Pool): BetterAuthOptions {
+/**
+ * Pure read-only verification helpers matching Better Auth's signed session cookie and bearer token formats.
+ * Never refreshes, updates, or deletes rows in shared Postgres `"session"`.
+ */
+function parseCookieHeader(header: string): Map<string, string> {
+  const cookies = new Map<string, string>();
+  let idx = 0;
+  while (idx < header.length) {
+    const eq = header.indexOf("=", idx);
+    if (eq === -1) break;
+    let end = header.indexOf(";", idx);
+    if (end === -1) end = header.length;
+    else if (end < eq) {
+      idx = header.lastIndexOf(";", eq - 1) + 1;
+      continue;
+    }
+    const key = header.slice(idx, eq).trim();
+    if (!cookies.has(key)) {
+      let val = header.slice(eq + 1, end).trim();
+      if (val.startsWith('"') && val.endsWith('"')) val = val.slice(1, -1);
+      try {
+        val = decodeURIComponent(val);
+      } catch {}
+      cookies.set(key, val);
+    }
+    idx = end + 1;
+  }
+  return cookies;
+}
+
+async function verifySignedToken(signedValue: string, secret: string, requireStdBase64: boolean): Promise<string | null> {
+  const dot = signedValue.lastIndexOf(".");
+  if (dot < 1) return null;
+  const rawToken = signedValue.slice(0, dot);
+  const sig = signedValue.slice(dot + 1);
+  if (!rawToken || !sig) return null;
+  if (requireStdBase64 && (sig.length !== 44 || !sig.endsWith("="))) return null;
+
+  let b64 = sig;
+  if (!requireStdBase64) {
+    b64 = sig.replace(/-/g, "+").replace(/_/g, "/");
+    while (b64.length % 4) b64 += "=";
+  }
+  let sigBytes: Uint8Array;
+  try {
+    const bin = atob(b64);
+    if (bin.length !== 32) return null;
+    sigBytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) sigBytes[i] = bin.charCodeAt(i);
+  } catch {
+    return null;
+  }
+
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["verify"]);
+  const ok = await crypto.subtle.verify("HMAC", key, sigBytes as BufferSource, enc.encode(rawToken));
+  return ok ? rawToken : null;
+}
+
+/** Extract & verify a Better Auth session token from either Bearer header or signed cookie (pure, zero DB writes). */
+export async function resolveSessionToken(
+  headers: Headers,
+  env: Pick<Env, "SITE_ORIGIN" | "BETTER_AUTH_SECRET">,
+): Promise<{ token: string; usedCookie: boolean } | null> {
+  const bearerToken = extractBearer(headers);
+  if (bearerToken) {
+    if (bearerToken.includes(".")) {
+      let decoded = bearerToken;
+      if (decoded.includes("%")) {
+        try {
+          decoded = decodeURIComponent(decoded);
+        } catch {}
+      }
+      const verified = await verifySignedToken(decoded, env.BETTER_AUTH_SECRET, false);
+      return verified ? { token: verified, usedCookie: false } : null;
+    }
+    return { token: bearerToken, usedCookie: false };
+  }
+
+  const cookieHeader = headers.get("cookie");
+  if (!cookieHeader) return null;
+  const cookies = parseCookieHeader(cookieHeader);
   const site = new URL(env.SITE_ORIGIN);
-  const local = site.hostname === "localhost" || site.hostname === "127.0.0.1";
+  const cookieName = site.protocol === "https:" ? "__Secure-better-auth.session_token" : "better-auth.session_token";
+  const raw = cookies.get(cookieName);
+  if (!raw) return null;
+  const verified = await verifySignedToken(raw, env.BETTER_AUTH_SECRET, true);
+  return verified ? { token: verified, usedCookie: true } : null;
+}
+
+async function lookupSessionReadOnly(
+  pool: Pool,
+  token: string,
+): Promise<{ session: { id: string; token: string; clientId: string | null }; user: DashboardUser } | null> {
+  const { rows } = await pool.query<
+    DashboardUser & { session_id: string; session_token: string; client_id: string | null; expires_at: Date | string }
+  >(
+    `SELECT s.id AS session_id, s.token AS session_token, s."clientId" AS client_id, s."expiresAt" AS expires_at,
+            u.id, u.name, u.email, u.image, u.handle, u."githubLogin"
+       FROM "session" s
+       JOIN "user" u ON u.id = s."userId"
+      WHERE s.token = $1`,
+    [token],
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const expiresMs = new Date(row.expires_at).getTime();
+  if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+    return null;
+  }
   return {
-    appName: "Gizlet",
-    baseURL: env.SITE_ORIGIN,
-    basePath: "/api/v1/auth",
-    secret: env.BETTER_AUTH_SECRET,
-    database: pool,
-    trustedOrigins: [normalizeOrigin(env.SITE_ORIGIN), normalizeOrigin(env.DASHBOARD_ORIGIN)],
+    session: { id: row.session_id, token: row.session_token, clientId: row.client_id ?? null },
     user: {
-      additionalFields: {
-        githubLogin: { type: "string", required: false, input: false },
-        handle: { type: "string", required: false, input: false },
-      },
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      image: row.image ?? null,
+      handle: row.handle ?? null,
+      githubLogin: row.githubLogin ?? null,
     },
-    session: {
-      additionalFields: {
-        clientId: { type: "string", required: false, input: false },
-      },
-    },
-    advanced: {
-      crossSubDomainCookies: local ? { enabled: false } : { enabled: true, domain: site.hostname },
-      useSecureCookies: site.protocol === "https:",
-      database: { validateSchema: false },
-    },
-    plugins: [bearer()],
   };
 }
 
@@ -198,32 +288,19 @@ export async function authenticate(
     };
   }
 
-  // 3. Better Auth session (cookie or bearer session token)
-  const auth = betterAuth(verifyAuthOptions(env, pool));
-  const sessionResult = await auth.api.getSession({ headers: request.headers });
-  if (!sessionResult) {
+  // 3. Read-only Better Auth session verification (signed cookie or bearer session token; never mutates PG)
+  const resolved = await resolveSessionToken(request.headers, env);
+  if (!resolved) {
     return { ok: false, status: 401, code: "unauthorized", message: "sign in at gizlet.io first" };
   }
-  const sess = sessionResult.session as { id: string; token: string; clientId?: string | null };
-  if (sess.clientId === PUBLISH_CLIENT) {
+  const found = await lookupSessionReadOnly(pool, resolved.token);
+  if (!found) {
+    return { ok: false, status: 401, code: "unauthorized", message: "sign in at gizlet.io first" };
+  }
+  if (found.session.clientId === PUBLISH_CLIENT) {
     return { ok: false, status: 403, code: "scope", message: "gizlet-publish sessions cannot access the dashboard" };
   }
-  const rawUser = sessionResult.user as {
-    id: string;
-    name: string;
-    email: string;
-    image?: string | null;
-    handle?: string | null;
-    githubLogin?: string | null;
-  };
-  const user: DashboardUser = {
-    id: rawUser.id,
-    name: rawUser.name,
-    email: rawUser.email,
-    image: rawUser.image ?? null,
-    handle: rawUser.handle ?? null,
-    githubLogin: rawUser.githubLogin ?? null,
-  };
+  const { user, session: sess } = found;
   const roles = await rolesOf(pool, user.id);
   if (!opts.allowNonStaff && roles.length === 0) {
     return { ok: false, status: 403, code: "not_staff", message: "staff role required", user };
@@ -236,7 +313,7 @@ export async function authenticate(
       userId: user.id,
       email: user.email,
       roles,
-      usedCookie: !token,
+      usedCookie: resolved.usedCookie,
       sessionId: sess.id,
       sessionToken: sess.token,
     },

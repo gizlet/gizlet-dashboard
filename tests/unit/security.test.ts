@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { checkCsrf, extractBearer, normalizeOrigin, timingSafeEqual } from "../../worker/auth.ts";
+import { checkCsrf, extractBearer, normalizeOrigin, resolveSessionToken, timingSafeEqual } from "../../worker/auth.ts";
 import { hasRole, isRole, orderRoles } from "../../worker/lib/roles.ts";
 import { frameCsp, liveBlocks, previewPageHtml } from "../../worker/lib/frames.ts";
 
@@ -82,6 +82,58 @@ describe("auth helpers & CSRF defense", () => {
       headers: { origin: "https://gizlet.io", "content-type": "application/json" },
     });
     assert.equal(checkCsrf(cross, env, { usedCookie: false })?.status, 403);
+  });
+
+  it("verifies signed Better Auth cookies and bearer tokens without mutating DB", async () => {
+    const secret = "test-secret-0123456789abcdef0123456789abcdef";
+    const token = "raw_session_token_abc123";
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = await crypto.subtle.sign("HMAC", key, enc.encode(token));
+    const b64 = btoa(String.fromCharCode(...new Uint8Array(sig)));
+    const signed = encodeURIComponent(`${token}.${b64}`);
+
+    // HTTPS expects __Secure- cookie name
+    const httpsEnv = { SITE_ORIGIN: "https://gizlet.io", BETTER_AUTH_SECRET: secret };
+    const okHttps = await resolveSessionToken(
+      new Headers({ cookie: `__Secure-better-auth.session_token=${signed}` }),
+      httpsEnv,
+    );
+    assert.deepEqual(okHttps, { token, usedCookie: true });
+
+    // Non-secure cookie name rejected on HTTPS
+    const wrongName = await resolveSessionToken(
+      new Headers({ cookie: `better-auth.session_token=${signed}` }),
+      httpsEnv,
+    );
+    assert.equal(wrongName, null);
+
+    // Tampered signature rejected
+    const tampered = await resolveSessionToken(
+      new Headers({ cookie: `__Secure-better-auth.session_token=${encodeURIComponent(`${token}.AAAA${b64.slice(4)}`)}` }),
+      httpsEnv,
+    );
+    assert.equal(tampered, null);
+
+    // Raw bearer session token accepted
+    const rawBearer = await resolveSessionToken(
+      new Headers({ authorization: `Bearer ${token}` }),
+      httpsEnv,
+    );
+    assert.deepEqual(rawBearer, { token, usedCookie: false });
+
+    // Signed bearer session token accepted & invalid signed bearer rejected
+    const signedBearer = await resolveSessionToken(
+      new Headers({ authorization: `Bearer ${signed}` }),
+      httpsEnv,
+    );
+    assert.deepEqual(signedBearer, { token, usedCookie: false });
+
+    const badSignedBearer = await resolveSessionToken(
+      new Headers({ authorization: `Bearer ${token}.invalid_sig` }),
+      httpsEnv,
+    );
+    assert.equal(badSignedBearer, null);
   });
 });
 

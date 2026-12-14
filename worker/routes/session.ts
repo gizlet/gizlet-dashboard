@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, clearSessionCookieHeaders, withStaff } from "../auth.ts";
+import { writeAudit } from "../audit.ts";
 import { hasRole } from "../lib/roles.ts";
 
 export const sessionRoutes = new Hono<{ Bindings: Env }>();
@@ -44,11 +45,21 @@ sessionRoutes.get("/api/v1/session", (c) =>
 
 sessionRoutes.post("/api/v1/auth/sign-out", (c) =>
   withStaff(c, { allowNonStaff: true, allowEmptyBody: true }, async (actor, pool) => {
+    let revoked = false;
     if (actor.sessionId) {
-      await pool.query("DELETE FROM session WHERE id = $1", [actor.sessionId]).catch(() => {});
+      const del = await pool.query(`DELETE FROM "session" WHERE id = $1`, [actor.sessionId]).catch(() => null);
+      revoked = (del?.rowCount ?? 0) > 0;
     } else if (actor.sessionToken) {
-      await pool.query("DELETE FROM session WHERE token = $1", [actor.sessionToken]).catch(() => {});
+      const del = await pool.query(`DELETE FROM "session" WHERE token = $1`, [actor.sessionToken]).catch(() => null);
+      revoked = (del?.rowCount ?? 0) > 0;
     }
+    await writeAudit(c.env, c.req.raw, actor, {
+      action: "auth.sign_out",
+      targetType: "session",
+      targetId: actor.sessionId ?? actor.userId ?? actor.actorType,
+      before: { actor_type: actor.actorType, session_id: actor.sessionId },
+      after: { revoked },
+    });
     const headers = new Headers({
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",

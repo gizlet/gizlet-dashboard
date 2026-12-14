@@ -92,53 +92,109 @@ export function BlogPage({ dark }: { dark: boolean }) {
   });
   const [revision, setRevision] = React.useState(1);
   const [staleConflict, setStaleConflict] = React.useState(false);
+  const [savedSnapshot, setSavedSnapshot] = React.useState("");
+  const loadedKeyRef = React.useRef<string | null>(null);
   const [mode, setMode] = React.useState<"write" | "preview">("write");
   const [previewHtml, setPreviewHtml] = React.useState("");
   const previewContainerRef = React.useRef<HTMLDivElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
+  const snapshotOf = React.useCallback(
+    (s: {
+      slug: string;
+      category: string;
+      format: "markdown" | "html";
+      tagsText: string;
+      sourceLocale: Locale;
+      copies: Record<Locale, { title: string; summary: string; body: string }>;
+    }) => JSON.stringify(s),
+    [],
+  );
+
+  const currentSnapshot = React.useMemo(
+    () => snapshotOf({ slug, category, format, tagsText, sourceLocale, copies }),
+    [snapshotOf, slug, category, format, tagsText, sourceLocale, copies],
+  );
+  const isDirty = selectedId !== null && currentSnapshot !== savedSnapshot;
+
+  const hydrateFromPost = React.useCallback(
+    (post: BlogPostFull) => {
+      const nextTags = post.tags.join(", ");
+      const nextCopies: Record<Locale, { title: string; summary: string; body: string }> = {
+        en: { title: "", summary: "", body: "" },
+        "zh-CN": { title: "", summary: "", body: "" },
+        "zh-TW": { title: "", summary: "", body: "" },
+        ja: { title: "", summary: "", body: "" },
+      };
+      nextCopies[post.source_locale] = { title: post.title, summary: post.summary, body: post.body };
+      for (const loc of LOCALES) {
+        if (loc !== post.source_locale && post.translations[loc]) {
+          nextCopies[loc] = post.translations[loc]!;
+        }
+      }
+      setSlug(post.slug);
+      setCategory(post.category);
+      setFormat(post.format);
+      setTagsText(nextTags);
+      setSourceLocale(post.source_locale);
+      setActiveLocale(post.source_locale);
+      setCopies(nextCopies);
+      setRevision(post.revision);
+      setStaleConflict(false);
+      setSavedSnapshot(
+        snapshotOf({
+          slug: post.slug,
+          category: post.category,
+          format: post.format,
+          tagsText: nextTags,
+          sourceLocale: post.source_locale,
+          copies: nextCopies,
+        }),
+      );
+      loadedKeyRef.current = `${post.id}:${post.revision}`;
+    },
+    [snapshotOf],
+  );
+
   React.useEffect(() => {
     if (selectedId === "new") {
+      if (loadedKeyRef.current === "new") return;
+      const blankCopies: Record<Locale, { title: string; summary: string; body: string }> = {
+        en: { title: "", summary: "", body: "" },
+        "zh-CN": { title: "", summary: "", body: "" },
+        "zh-TW": { title: "", summary: "", body: "" },
+        ja: { title: "", summary: "", body: "" },
+      };
       setSlug("");
       setCategory("news");
       setFormat("markdown");
       setTagsText("");
       setSourceLocale("en");
       setActiveLocale("en");
-      setCopies({
-        en: { title: "", summary: "", body: "" },
-        "zh-CN": { title: "", summary: "", body: "" },
-        "zh-TW": { title: "", summary: "", body: "" },
-        ja: { title: "", summary: "", body: "" },
-      });
+      setCopies(blankCopies);
       setRevision(1);
       setStaleConflict(false);
       setMode("write");
+      setSavedSnapshot(
+        snapshotOf({
+          slug: "",
+          category: "news",
+          format: "markdown",
+          tagsText: "",
+          sourceLocale: "en",
+          copies: blankCopies,
+        }),
+      );
+      loadedKeyRef.current = "new";
       return;
     }
-    if (!fullPost) return;
-    setSlug(fullPost.slug);
-    setCategory(fullPost.category);
-    setFormat(fullPost.format);
-    setTagsText(fullPost.tags.join(", "));
-    setSourceLocale(fullPost.source_locale);
-    setActiveLocale(fullPost.source_locale);
-    const nextCopies: Record<Locale, { title: string; summary: string; body: string }> = {
-      en: { title: "", summary: "", body: "" },
-      "zh-CN": { title: "", summary: "", body: "" },
-      "zh-TW": { title: "", summary: "", body: "" },
-      ja: { title: "", summary: "", body: "" },
-    };
-    nextCopies[fullPost.source_locale] = { title: fullPost.title, summary: fullPost.summary, body: fullPost.body };
-    for (const loc of LOCALES) {
-      if (loc !== fullPost.source_locale && fullPost.translations[loc]) {
-        nextCopies[loc] = fullPost.translations[loc]!;
-      }
-    }
-    setCopies(nextCopies);
-    setRevision(fullPost.revision);
-    setStaleConflict(false);
-  }, [fullPost, selectedId]);
+    if (!fullPost || fullPost.id !== selectedId) return;
+    const key = `${fullPost.id}:${fullPost.revision}`;
+    // Never overwrite unsaved user edits on background refetches of the same post.
+    if (loadedKeyRef.current === key) return;
+    if (loadedKeyRef.current?.startsWith(`${fullPost.id}:`) && isDirty) return;
+    hydrateFromPost(fullPost);
+  }, [fullPost, selectedId, isDirty, hydrateFromPost, snapshotOf]);
 
   const currentCopy = copies[activeLocale];
   const updateCurrentCopy = (patch: Partial<{ title: string; summary: string; body: string }>) => {
@@ -241,9 +297,8 @@ export function BlogPage({ dark }: { dark: boolean }) {
       });
     },
     onSuccess: (saved) => {
-      setStaleConflict(false);
       setSelectedId(saved.id);
-      setRevision(saved.revision);
+      hydrateFromPost(saved);
       toast(`Saved draft rev ${saved.revision}`);
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", saved.id] });
@@ -257,9 +312,32 @@ export function BlogPage({ dark }: { dark: boolean }) {
   });
 
   const publishMut = useMutation({
-    mutationFn: () =>
-      apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}/publish`, { method: "POST", body: { revision } }),
+    mutationFn: async () => {
+      let postId = selectedId;
+      let rev = revision;
+      if (postId === "new") {
+        const created = await apiFetch<BlogPostFull>("/api/v1/blog/posts", {
+          method: "POST",
+          body: buildPayload(),
+        });
+        postId = created.id;
+        rev = created.revision;
+      } else if (isDirty && typeof postId === "number") {
+        const saved = await apiFetch<BlogPostFull>(`/api/v1/blog/posts/${postId}`, {
+          method: "PUT",
+          body: { ...buildPayload(), revision: rev },
+        });
+        rev = saved.revision;
+      }
+      if (typeof postId !== "number") throw new Error("Select a post to publish");
+      return apiFetch<BlogPostFull>(`/api/v1/blog/posts/${postId}/publish`, {
+        method: "POST",
+        body: { revision: rev },
+      });
+    },
     onSuccess: (pub) => {
+      setSelectedId(pub.id);
+      hydrateFromPost(pub);
       toast(`Published /blog/${pub.slug}`);
       void qc.invalidateQueries({ queryKey: ["blog-posts"] });
       void qc.invalidateQueries({ queryKey: ["blog-post", pub.id] });
@@ -430,6 +508,7 @@ export function BlogPage({ dark }: { dark: boolean }) {
                   {selectedId === "new" ? "New Blog Post" : fullPost?.title ?? "Select a post"}
                 </CardTitle>
                 {typeof selectedId === "number" && <Badge className="font-mono">rev {revision}</Badge>}
+                {isDirty && <Badge variant="warning">Unsaved</Badge>}
               </div>
               <CardDescription className="font-mono">
                 {slug ? `https://gizlet.io/blog/${slug}` : "unsaved draft"} · {format}
@@ -445,11 +524,13 @@ export function BlogPage({ dark }: { dark: boolean }) {
               <Button size="sm" variant="outline" disabled={saveMut.isPending} onClick={() => saveMut.mutate()}>
                 Save Draft
               </Button>
+              {selectedId !== null && (
+                <Button size="sm" variant="default" disabled={publishMut.isPending || saveMut.isPending} onClick={() => publishMut.mutate()}>
+                  {isDirty || selectedId === "new" ? "Save & Publish" : `Publish rev ${revision}`}
+                </Button>
+              )}
               {typeof selectedId === "number" && (
                 <>
-                  <Button size="sm" variant="default" disabled={publishMut.isPending} onClick={() => publishMut.mutate()}>
-                    Publish rev {revision}
-                  </Button>
                   {fullPost?.state !== "draft" && (
                     <Button size="sm" variant="outline" disabled={withdrawMut.isPending} onClick={() => withdrawMut.mutate()}>
                       Withdraw
@@ -467,7 +548,16 @@ export function BlogPage({ dark }: { dark: boolean }) {
             {staleConflict && (
               <div className="flex items-center justify-between rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
                 <span>Conflict (409 stale): another editor updated this post. Reload to get the latest revision.</span>
-                <Button size="sm" variant="outline" onClick={() => void refetchPost()}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    loadedKeyRef.current = null;
+                    void refetchPost().then((res) => {
+                      if (res.data) hydrateFromPost(res.data);
+                    });
+                  }}
+                >
                   Reload Latest
                 </Button>
               </div>

@@ -53,10 +53,23 @@ interface StaffMember {
 
 interface SeasonItem {
   number: number;
-  starts_at: string;
+  started_at: string;
   ends_at: string | null;
-  state: "upcoming" | "active" | "ended";
+  current: boolean;
+  settled: boolean;
   tiers: number[];
+}
+
+interface TierDescriptor {
+  key: string;
+  name: string;
+}
+
+function seasonState(s: SeasonItem): "active" | "upcoming" | "settled" | "ended" {
+  if (s.current) return "active";
+  if (s.settled) return "settled";
+  if (Date.parse(s.started_at) > Date.now()) return "upcoming";
+  return "ended";
 }
 
 interface FameEventItem {
@@ -105,7 +118,7 @@ export function UsersPage() {
     queryFn: () =>
       apiFetch<{
         seasons: SeasonItem[];
-        tiers: string[];
+        tiers: TierDescriptor[];
         pending: Record<string, number>;
         pending_total: number;
         events_30d: number;
@@ -384,7 +397,7 @@ export function UsersPage() {
                 <Th>State</Th>
                 <Th>Starts</Th>
                 <Th>Ends</Th>
-                <Th>Tier Thresholds ({(fameData?.tiers ?? []).join(" / ")})</Th>
+                <Th>Tier Thresholds ({(fameData?.tiers ?? []).map((t) => t.name).join(" / ")})</Th>
               </tr>
             </thead>
             <tbody>
@@ -395,21 +408,24 @@ export function UsersPage() {
                   </Td>
                 </tr>
               ) : (
-                (fameData?.seasons ?? []).map((s) => (
-                  <tr key={s.number} className="hover:bg-muted/40">
-                    <Td className="font-mono font-semibold">S{s.number}</Td>
-                    <Td>
-                      <Badge variant={s.state === "active" ? "success" : s.state === "upcoming" ? "info" : "default"}>
-                        {s.state}
-                      </Badge>
-                    </Td>
-                    <Td className="font-mono text-[11px]">{formatDateTime(s.starts_at)}</Td>
-                    <Td className="font-mono text-[11px] text-muted-foreground">
-                      {s.ends_at ? formatDateTime(s.ends_at) : "ongoing"}
-                    </Td>
-                    <Td className="font-mono text-[11px]">{s.tiers.join(" · ")}</Td>
-                  </tr>
-                ))
+                (fameData?.seasons ?? []).map((s) => {
+                  const st = seasonState(s);
+                  return (
+                    <tr key={s.number} className="hover:bg-muted/40">
+                      <Td className="font-mono font-semibold">S{s.number}</Td>
+                      <Td>
+                        <Badge variant={st === "active" ? "success" : st === "upcoming" ? "info" : "default"}>
+                          {st}
+                        </Badge>
+                      </Td>
+                      <Td className="font-mono text-[11px]">{formatDateTime(s.started_at)}</Td>
+                      <Td className="font-mono text-[11px] text-muted-foreground">
+                        {s.ends_at ? formatDateTime(s.ends_at) : "ongoing"}
+                      </Td>
+                      <Td className="font-mono text-[11px]">{s.tiers.join(" · ")}</Td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </Table>

@@ -122,6 +122,24 @@ HTTP 200
 jsonpath "$.scan.result" == "infected"
 jsonpath "$.quarantined_count" >= 1
 
+# Requeueing a previously scanned release clears scan & scan_report and bumps revision
+POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/releases/v0.3.0/requeue
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.status" == "pending"
+jsonpath "$.revision" == 3
+
+GET {{base}}/api/v1/releases?scan=unscanned&q=pixel-synth
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.releases[0].tag" == "v0.3.0"
+jsonpath "$.releases[0].scan" == null
+
 # 4. Blog CMS 4-locale lifecycle (via editor bearer)
 POST {{base}}/api/v1/blog/posts
 Authorization: Bearer {{editor_bearer}}

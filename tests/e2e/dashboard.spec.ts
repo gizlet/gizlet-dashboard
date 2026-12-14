@@ -117,12 +117,25 @@ test.describe("Gizlet Dashboard E2E", () => {
     expect(parsed.cookieErr).toBe(true);
     expect(parsed.fetchOk).toBe(false);
 
-    // Save draft and verify it is recorded in Audit Log
+    // Save draft, then make an unsaved edit and click Save & Publish directly (must preserve the edit!)
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText(/Saved draft rev 1/i)).toBeVisible();
 
+    await page.getByPlaceholder("Title (en)").fill("Sandbox Isolation Proof Updated");
+    await expect(page.getByRole("button", { name: "Save & Publish" })).toBeVisible();
+    await page.getByRole("button", { name: "Save & Publish" }).click();
+    await expect(page.getByText(/Published \/blog\/e2e-sandbox-test/i)).toBeVisible();
+    await expect(page.getByPlaceholder("Title (en)")).toHaveValue("Sandbox Isolation Proof Updated");
+
+    // Verify Fame Seasons tab renders API fields properly (no [object Object] or missing state/date)
+    await page.goto("/users");
+    await page.getByRole("tab", { name: /Fame Seasons/i }).click();
+    await expect(page.getByText("GRAPHITE / BRONZE")).toBeVisible();
+    await expect(page.getByText("S0")).toBeVisible();
+    await expect(page.getByText("active")).toBeVisible();
+
     await page.goto("/ops");
     await page.getByRole("tab", { name: /Audit Log/i }).click();
-    await expect(page.getByText("blog.create")).toBeVisible();
+    await expect(page.getByText("blog.publish")).toBeVisible();
   });
 });

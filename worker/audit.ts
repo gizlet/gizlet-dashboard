@@ -23,7 +23,8 @@ export interface AuditEntryInput {
     | "comment"
     | "featured"
     | "takedown"
-    | "note";
+    | "note"
+    | "session";
   targetId: string;
   before?: unknown;
   after?: unknown;

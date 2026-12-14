@@ -63,6 +63,7 @@ const TARGET_TYPES = [
   "featured",
   "takedown",
   "note",
+  "session",
 ] as const;
 
 export function OpsPage({ session }: { session: SessionInfo }) {

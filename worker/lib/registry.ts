@@ -225,7 +225,8 @@ export async function requeueRelease(
 ): Promise<ReleaseRow | null> {
   const now = Date.now();
   const updated = await env.DB.prepare(
-    `UPDATE releases SET status = 'pending', error = NULL, mirrored = 0, updated_at = ?, revision = revision + 1
+    `UPDATE releases
+        SET status = 'pending', error = NULL, mirrored = 0, scan = NULL, scan_report = NULL, updated_at = ?, revision = revision + 1
       WHERE repo = ? AND tag = ? RETURNING *`,
   )
     .bind(now, repo, tag)
@@ -234,6 +235,7 @@ export async function requeueRelease(
   await env.DB.prepare("UPDATE packages SET revision = ? WHERE repo = ? AND tag = ?")
     .bind(updated.revision, repo, tag)
     .run();
+  await rescore(env, repo);
   await env.MIRROR.send({ repo, tag, revision: updated.revision });
   return updated;
 }

@@ -336,3 +336,82 @@ Authorization: Bearer {{member_bearer}}
 HTTP 403
 [Asserts]
 jsonpath "$.error.code" == "not_staff"
+
+# 7. Read-only session verification: aged & expired sessions must NEVER be updated or deleted in PG
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{
+  "id": "usr_aged",
+  "name": "Aged Session Admin",
+  "email": "aged@gizlet.test",
+  "roles": ["admin"],
+  "expiresAt": "2027-01-10T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z"
+}
+HTTP 201
+[Captures]
+aged_cookie: jsonpath "$.cookie"
+aged_token: jsonpath "$.session_token"
+aged_session_id: jsonpath "$.session_id"
+
+GET {{base}}/api/v1/session
+Cookie: {{aged_cookie}}
+HTTP 200
+
+GET {{base}}/api/v1/dev/session/{{aged_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.exists" == true
+jsonpath "$.expires_at" == "2027-01-10T00:00:00.000Z"
+jsonpath "$.updated_at" == "2026-01-01T00:00:00.000Z"
+
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{
+  "id": "usr_expired",
+  "name": "Expired Admin",
+  "email": "expired@gizlet.test",
+  "roles": ["admin"],
+  "expiresAt": "2020-01-01T00:00:00.000Z",
+  "updatedAt": "2019-12-01T00:00:00.000Z"
+}
+HTTP 201
+[Captures]
+expired_cookie: jsonpath "$.cookie"
+expired_token: jsonpath "$.session_token"
+
+GET {{base}}/api/v1/session
+Cookie: {{expired_cookie}}
+HTTP 401
+
+GET {{base}}/api/v1/dev/session/{{expired_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.exists" == true
+jsonpath "$.expires_at" == "2020-01-01T00:00:00.000Z"
+
+# 8. Sign-out deletes session and writes audit log WITHOUT leaking token
+POST {{base}}/api/v1/auth/sign-out
+Cookie: {{aged_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.ok" == true
+
+GET {{base}}/api/v1/dev/session/{{aged_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.exists" == false
+
+GET {{base}}/api/v1/audit-logs?action=auth.sign_out
+Authorization: Bearer {{admin_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].action" == "auth.sign_out"
+jsonpath "$.logs[0].target_type" == "session"
+jsonpath "$.logs[0].target_id" == "{{aged_session_id}}"
+jsonpath "$.logs[0].after.revoked" == true
+body not contains "{{aged_token}}"
+

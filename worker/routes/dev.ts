@@ -38,13 +38,16 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
     roles?: string[];
     clientId?: string | null;
     apiKeyScopes?: string[];
+    expiresAt?: string;
+    updatedAt?: string;
   };
   const userId = body.id ?? `usr_${randomUUID().slice(0, 8)}`;
   const name = body.name ?? userId;
   const email = body.email ?? `${userId}@example.test`;
   const token = randomBytes(24).toString("base64url");
   const sessionId = `ses_${randomUUID().slice(0, 12)}`;
-  const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  const expiresAt = body.expiresAt ?? new Date(Date.now() + 7 * 86_400_000).toISOString();
+  const updatedAt = body.updatedAt ?? new Date().toISOString();
 
   return withPg(c.env, c.executionCtx, async (pool) => {
     await pool.query(
@@ -59,8 +62,8 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
     }
     await pool.query(
       `INSERT INTO "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId", "clientId")
-       VALUES ($1, $2, $3, now(), now(), $4, $5)`,
-      [sessionId, expiresAt, token, userId, body.clientId ?? null],
+       VALUES ($1, $2, $3, now(), $4, $5, $6)`,
+      [sessionId, expiresAt, token, updatedAt, userId, body.clientId ?? null],
     );
 
     let apiKey: string | null = null;
@@ -77,12 +80,38 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
     return c.json(
       {
         user_id: userId,
+        session_id: sessionId,
         email,
         session_token: token,
         cookie: `better-auth.session_token=${signedCookie}`,
+        expires_at: expiresAt,
+        updated_at: updatedAt,
         api_key: apiKey,
       },
       201,
+      { "cache-control": "no-store" },
+    );
+  });
+});
+
+/** Inspect raw Postgres session row in tests to verify read-only auth never mutates or deletes sessions. */
+devRoutes.get("/api/v1/dev/session/:token", async (c) => {
+  const token = c.req.param("token");
+  return withPg(c.env, c.executionCtx, async (pool) => {
+    const { rows } = await pool.query<{ id: string; expiresAt: Date | string; updatedAt: Date | string }>(
+      `SELECT id, "expiresAt", "updatedAt" FROM "session" WHERE token = $1`,
+      [token],
+    );
+    const row = rows[0];
+    if (!row) return c.json({ exists: false }, 200, { "cache-control": "no-store" });
+    return c.json(
+      {
+        exists: true,
+        id: row.id,
+        expires_at: new Date(row.expiresAt).toISOString(),
+        updated_at: new Date(row.updatedAt).toISOString(),
+      },
+      200,
       { "cache-control": "no-store" },
     );
   });
