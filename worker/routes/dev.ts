@@ -1,0 +1,166 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import type { Env } from "../env.ts";
+import { apiError, withPg } from "../auth.ts";
+
+/**
+ * Local development & test seeding routes.
+ * Strictly disabled in production (`DEV_HOST_OVERRIDE !== "1"` always returns 404).
+ */
+export const devRoutes = new Hono<{ Bindings: Env }>();
+
+function signCookieValue(value: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  return crypto.subtle
+    .importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+    .then((key) => crypto.subtle.sign("HMAC", key, enc.encode(value)))
+    .then((sig) => {
+      const b64 = btoa(String.fromCharCode(...new Uint8Array(sig)));
+      return encodeURIComponent(`${value}.${b64}`);
+    });
+}
+
+devRoutes.use("/api/v1/dev/*", async (c, next) => {
+  if (c.env.DEV_HOST_OVERRIDE !== "1") {
+    return apiError(c, 404, "not_found", "Not found");
+  }
+  return next();
+});
+
+/** Create a user, optional staff roles, session token + signed cookie, and optional personal API key. */
+devRoutes.post("/api/v1/dev/user", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    id?: string;
+    name?: string;
+    email?: string;
+    handle?: string | null;
+    githubLogin?: string | null;
+    roles?: string[];
+    clientId?: string | null;
+    apiKeyScopes?: string[];
+  };
+  const userId = body.id ?? `usr_${randomUUID().slice(0, 8)}`;
+  const name = body.name ?? userId;
+  const email = body.email ?? `${userId}@example.test`;
+  const token = randomBytes(24).toString("base64url");
+  const sessionId = `ses_${randomUUID().slice(0, 12)}`;
+  const expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+
+  return withPg(c.env, c.executionCtx, async (pool) => {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, "emailVerified", handle, "githubLogin", "createdAt", "updatedAt")
+       VALUES ($1, $2, $3, true, $4, $5, now(), now())
+       ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email, handle = excluded.handle, "githubLogin" = excluded."githubLogin"`,
+      [userId, name, email, body.handle ?? null, body.githubLogin ?? null],
+    );
+    await pool.query(`DELETE FROM "staffRole" WHERE "userId" = $1`, [userId]);
+    for (const role of body.roles ?? []) {
+      await pool.query(`INSERT INTO "staffRole" ("userId", role) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [userId, role]);
+    }
+    await pool.query(
+      `INSERT INTO "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId", "clientId")
+       VALUES ($1, $2, $3, now(), now(), $4, $5)`,
+      [sessionId, expiresAt, token, userId, body.clientId ?? null],
+    );
+
+    let apiKey: string | null = null;
+    if (body.apiKeyScopes?.length) {
+      apiKey = `gzk_${randomBytes(32).toString("base64url")}`;
+      const digest = createHash("sha256").update(apiKey).digest("hex");
+      await pool.query(
+        `INSERT INTO personal_api_key (id, user_id, name, prefix, digest, scopes) VALUES ($1, $2, $3, $4, $5, $6)`,
+        [randomUUID(), userId, "dev-key", apiKey.slice(0, 12), digest, body.apiKeyScopes],
+      );
+    }
+
+    const signedCookie = await signCookieValue(token, c.env.BETTER_AUTH_SECRET);
+    return c.json(
+      {
+        user_id: userId,
+        email,
+        session_token: token,
+        cookie: `better-auth.session_token=${signedCookie}`,
+        api_key: apiKey,
+      },
+      201,
+      { "cache-control": "no-store" },
+    );
+  });
+});
+
+/** Seed representative sample gizlets, releases, comments, blog posts, wants, links, seasons, and probes. */
+devRoutes.post("/api/v1/dev/seed", async (c) => {
+  const now = Date.now();
+  const hourSec = Math.floor(now / 1000 / 3600) * 3600;
+  const spec = JSON.stringify({ id: "sample", name: "Sample", version: "1.0.0", packages: [] });
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT OR IGNORE INTO seasons (number, started_at, tiers) VALUES (0, ?, '[0,100,300,800,2000,5000,10000]')`,
+    ).bind(now - 30 * 86_400_000),
+    c.env.DB.prepare(
+      `INSERT OR REPLACE INTO gizlets
+        (repo, owner, name_repo, repository_id, app_id, name, description, kind, category, platform, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
+       VALUES
+        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', 1, 1, '["awesome","scanned"]', 92, 4820, ?1, ?1, ?1),
+        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', 0, 1, '[]', 55, 215, ?1, ?1, ?1),
+        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', 0, 1, '[]', 48, 98, ?1, ?1, ?1),
+        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', 0, 1, '["scanned"]', 70, 0, ?1, ?1, ?1)`,
+    ).bind(now),
+    c.env.DB.prepare(
+      `INSERT OR REPLACE INTO releases (repo, tag, version, status, revision, error, warnings, spec_json, mirrored, published_at, updated_at, scan, source)
+       VALUES
+        ('github.com/gizlet/overeaten', 'v1.4.2', '1.4.2', 'ready', 1, NULL, '[]', ?1, 1, ?2, ?2, 'clean', 'github'),
+        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', '0.3.0', 'ready', 2, NULL, '[]', ?1, 1, ?2, ?2, NULL, 'uploaded'),
+        ('github.com/momo-dev/gba-companion', 'v1.0.1', '1.0.1', 'checking', 1, NULL, '["missing cover art"]', ?1, 0, ?3, ?3, NULL, 'github'),
+        ('github.com/gizlet/runtime-godot4', 'v4.4.0', '4.4.0', 'failed', 1, 'manifest mismatch', '[]', ?1, 0, ?2, ?2, NULL, 'github')`,
+    ).bind(spec, now, now - 45 * 60 * 1000),
+    c.env.DB.prepare(
+      `INSERT OR REPLACE INTO packages (repo, tag, file, target, tier, entry, size, sha256, object, revision)
+       VALUES
+        ('github.com/gizlet/overeaten', 'v1.4.2', 'overeaten-arm64.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'overeaten', 1024000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'github.com/gizlet/overeaten/v1.4.2/packages/r1/overeaten-arm64.gzl', 1),
+        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2)`,
+    ),
+    c.env.DB.prepare(`INSERT OR IGNORE INTO marks (repo, mark, note, created_at) VALUES ('github.com/gizlet/overeaten', 'awesome', 'Seeded', ?)`).bind(now),
+    c.env.DB.prepare(
+      `INSERT OR REPLACE INTO comments (id, repo, parent_id, user_id, author_name, author_github, developer, body, created_at, deleted_at)
+       VALUES (1, 'github.com/gizlet/overeaten', NULL, 'usr_player', 'Player One', 'player1', 0, 'Runs locked 60fps on R36MAX2!', ?, NULL)`,
+    ).bind(now),
+    c.env.DB.prepare(
+      `INSERT OR REPLACE INTO links (id, gizlet, repo, repository_id, user_id, expires_at, created_at)
+       VALUES ('eat', 'id:1001', 'github.com/gizlet/overeaten', 1001, NULL, NULL, ?)`,
+    ).bind(now),
+    c.env.DB.prepare(`INSERT OR IGNORE INTO wants (handheld, user_id, created_at) VALUES ('r36h', 'u1', ?), ('r36h', 'u2', ?), ('rg35xxplus', 'u1', ?)`).bind(now, now, now),
+    c.env.DB.prepare(
+      `INSERT OR IGNORE INTO fame_events (created_at, user_id, repo, action, detail, outcome)
+       VALUES (?, 'u1', 'github.com/gizlet/overeaten', 'download', '{}', 'scored')`,
+    ).bind(now),
+    c.env.DB.prepare(
+      `INSERT OR IGNORE INTO blog_posts
+        (id, slug, title, summary, body, source_locale, category, tags, format, revision, published_slug, published_title, published_summary, published_body, published_source_locale, published_category, published_tags, published_format, published_at, revised_at, created_by, updated_by, published_by, created_at, updated_at)
+       VALUES
+        (1, 'hello-dashboard', 'Welcome to Gizlet Dashboard', 'Seeded announcement post', '# Hello\n\nSeeded body.', 'en', 'news', '["dashboard"]', 'markdown', 1, 'hello-dashboard', 'Welcome to Gizlet Dashboard', 'Seeded announcement post', '# Hello\n\nSeeded body.', 'en', 'news', '["dashboard"]', 'markdown', ?1, ?1, 'seed', 'seed', 'seed', ?1, ?1)`,
+    ).bind(now),
+  ]);
+
+  await c.env.STATUS_DB.batch([
+    c.env.STATUS_DB.prepare(
+      `INSERT OR REPLACE INTO status_probes (bucket, host, country, probe, city, asn, http_status, latency_ms)
+       VALUES (?1, 'gizlet.io', 'US', 0, 'New York', 15169, 200, 112),
+              (?1, 'gizlet.io', 'JP', 0, 'Tokyo', 2497, 200, 84),
+              (?1, 'gizlet.io', 'CN', 0, 'Shanghai', 4134, 200, 165),
+              (?1, 'gizlet.cc', 'CN', 0, 'Shenzhen', 4809, 200, 58)`,
+    ).bind(hourSec),
+  ]).catch(() => {});
+
+  // Seed sample platform release manifests in local R2 for /api/v1/ops/health
+  await Promise.all([
+    c.env.BUCKET.put("releases/v0.9.0/manifest.json", JSON.stringify({ tag: "v0.9.0" })),
+    c.env.BUCKET.put("releases/v0.9.0/manifest.json.sig", "sig"),
+    c.env.BUCKET.put("releases/v0.9.1-dev.2/manifest.json", JSON.stringify({ tag: "v0.9.1-dev.2" })),
+    c.env.BUCKET.put("macos/latest.json", JSON.stringify({ manifest: JSON.stringify({ tag: "v0.2.1" }), signature: "sig" })),
+    c.env.BUCKET.put("windows/update.json", JSON.stringify({ version: "0.2.1" })),
+  ]).catch(() => {});
+
+  return c.json({ ok: true }, 200, { "cache-control": "no-store" });
+});

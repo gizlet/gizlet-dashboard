@@ -1,0 +1,608 @@
+import * as React from "react";
+import { useSearchParams } from "react-router-dom";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowDown, ArrowUp, ImagePlus, Pin, Plus, Trash2 } from "lucide-react";
+import { ApiError, apiFetch, apiUploadImage } from "@/lib/api";
+import { formatRelative } from "@/lib/utils";
+import { BlogEditorCodeMirror } from "@/components/BlogEditorCodeMirror";
+import { SandboxedPreview } from "@/components/SandboxedPreview";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, NativeSelect } from "@/components/ui/input";
+import { useToast } from "@/components/ui/toast";
+
+const LOCALES = ["en", "zh-CN", "zh-TW", "ja"] as const;
+type Locale = (typeof LOCALES)[number];
+const CATEGORIES = ["news", "users", "developers", "agents"] as const;
+
+function extractLiveBlocks(src: string): string[] {
+  const lines = src.split(/\r\n?|\n/);
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line.startsWith("```")) continue;
+    const live = /^html[ \t]+live$/.test(line.slice(3).trim());
+    const code: string[] = [];
+    while (++i < lines.length && !lines[i]!.startsWith("```")) code.push(lines[i]!);
+    if (live) blocks.push(code.join("\n"));
+  }
+  return blocks;
+}
+
+interface BlogPostSummary {
+  id: number;
+  slug: string;
+  title: string;
+  summary: string;
+  source_locale: Locale;
+  category: string;
+  tags: string[];
+  format: "markdown" | "html";
+  locales?: Locale[];
+  revision: number;
+  state: "draft" | "published" | "changed";
+  url: string | null;
+  updated_at: string;
+}
+
+interface BlogPostFull extends BlogPostSummary {
+  body: string;
+  translations: Partial<Record<Locale, { title: string; summary: string; body: string }>>;
+}
+
+export function BlogPage({ dark }: { dark: boolean }) {
+  const [params] = useSearchParams();
+  const qc = useQueryClient();
+  const { toast } = useToast();
+
+  const { data: listData, isLoading } = useQuery({
+    queryKey: ["blog-posts"],
+    queryFn: () => apiFetch<{ posts: BlogPostSummary[]; featured: number[] }>("/api/v1/blog/posts"),
+  });
+
+  const [selectedId, setSelectedId] = React.useState<number | "new" | null>(() => {
+    const p = Number(params.get("post"));
+    return Number.isSafeInteger(p) && p > 0 ? p : null;
+  });
+
+  React.useEffect(() => {
+    if (selectedId === null && listData?.posts.length) {
+      setSelectedId(listData.posts[0]!.id);
+    }
+  }, [listData, selectedId]);
+
+  const { data: fullPost, refetch: refetchPost } = useQuery({
+    queryKey: ["blog-post", selectedId],
+    queryFn: () => apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}`),
+    enabled: typeof selectedId === "number",
+  });
+
+  const [slug, setSlug] = React.useState("");
+  const [category, setCategory] = React.useState("news");
+  const [format, setFormat] = React.useState<"markdown" | "html">("markdown");
+  const [tagsText, setTagsText] = React.useState("");
+  const [sourceLocale, setSourceLocale] = React.useState<Locale>("en");
+  const [activeLocale, setActiveLocale] = React.useState<Locale>("en");
+  const [copies, setCopies] = React.useState<Record<Locale, { title: string; summary: string; body: string }>>({
+    en: { title: "", summary: "", body: "" },
+    "zh-CN": { title: "", summary: "", body: "" },
+    "zh-TW": { title: "", summary: "", body: "" },
+    ja: { title: "", summary: "", body: "" },
+  });
+  const [revision, setRevision] = React.useState(1);
+  const [staleConflict, setStaleConflict] = React.useState(false);
+  const [mode, setMode] = React.useState<"write" | "preview">("write");
+  const [previewHtml, setPreviewHtml] = React.useState("");
+  const previewContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (selectedId === "new") {
+      setSlug("");
+      setCategory("news");
+      setFormat("markdown");
+      setTagsText("");
+      setSourceLocale("en");
+      setActiveLocale("en");
+      setCopies({
+        en: { title: "", summary: "", body: "" },
+        "zh-CN": { title: "", summary: "", body: "" },
+        "zh-TW": { title: "", summary: "", body: "" },
+        ja: { title: "", summary: "", body: "" },
+      });
+      setRevision(1);
+      setStaleConflict(false);
+      setMode("write");
+      return;
+    }
+    if (!fullPost) return;
+    setSlug(fullPost.slug);
+    setCategory(fullPost.category);
+    setFormat(fullPost.format);
+    setTagsText(fullPost.tags.join(", "));
+    setSourceLocale(fullPost.source_locale);
+    setActiveLocale(fullPost.source_locale);
+    const nextCopies: Record<Locale, { title: string; summary: string; body: string }> = {
+      en: { title: "", summary: "", body: "" },
+      "zh-CN": { title: "", summary: "", body: "" },
+      "zh-TW": { title: "", summary: "", body: "" },
+      ja: { title: "", summary: "", body: "" },
+    };
+    nextCopies[fullPost.source_locale] = { title: fullPost.title, summary: fullPost.summary, body: fullPost.body };
+    for (const loc of LOCALES) {
+      if (loc !== fullPost.source_locale && fullPost.translations[loc]) {
+        nextCopies[loc] = fullPost.translations[loc]!;
+      }
+    }
+    setCopies(nextCopies);
+    setRevision(fullPost.revision);
+    setStaleConflict(false);
+  }, [fullPost, selectedId]);
+
+  const currentCopy = copies[activeLocale];
+  const updateCurrentCopy = (patch: Partial<{ title: string; summary: string; body: string }>) => {
+    setCopies((prev) => ({ ...prev, [activeLocale]: { ...prev[activeLocale], ...patch } }));
+  };
+
+  // Fetch server-rendered markdown preview when switching to preview tab
+  React.useEffect(() => {
+    if (mode !== "preview" || format !== "markdown") return;
+    let cancelled = false;
+    void apiFetch<{ html: string }>("/api/v1/blog/preview", {
+      method: "POST",
+      body: { body: currentCopy.body, locale: activeLocale },
+    })
+      .then((res) => {
+        if (!cancelled) setPreviewHtml(res.html);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, format, currentCopy.body, activeLocale]);
+
+  // Wire postMessage + height sync for ```html live sandboxed frames inside Markdown previews
+  React.useEffect(() => {
+    if (mode !== "preview" || format !== "markdown" || !previewHtml) return;
+    const container = previewContainerRef.current;
+    if (!container) return;
+    const blocks = extractLiveBlocks(currentCopy.body);
+    const frames = Array.from(container.querySelectorAll<HTMLIFrameElement>("iframe[data-live]"));
+    if (!frames.length) return;
+
+    const cleanups: (() => void)[] = [];
+    const frameMap = new Map<Window, HTMLIFrameElement>();
+
+    for (const frame of frames) {
+      const idx = Number(frame.dataset.live) - 1;
+      const body = blocks[idx];
+      if (body === undefined) continue;
+      const send = () => {
+        if (frame.contentWindow) {
+          frameMap.set(frame.contentWindow, frame);
+          frame.contentWindow.postMessage({ type: "gizlet:preview", lang: activeLocale, body }, "*");
+        }
+      };
+      frame.addEventListener("load", send);
+      cleanups.push(() => frame.removeEventListener("load", send));
+      send();
+    }
+
+    const onMessage = (event: MessageEvent) => {
+      const frame = event.source ? frameMap.get(event.source as Window) : undefined;
+      if (!frame) return;
+      const d = event.data as { type?: string; height?: number } | null;
+      if (d?.type === "gizlet:frame-height" && typeof d.height === "number" && Number.isFinite(d.height)) {
+        frame.style.height = `${Math.max(160, Math.min(20_000, Math.ceil(d.height) + 16))}px`;
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      for (const fn of cleanups) fn();
+    };
+  }, [mode, format, previewHtml, currentCopy.body, activeLocale]);
+
+  const buildPayload = () => {
+    const src = copies[sourceLocale];
+    const translations: Partial<Record<Locale, { title: string; summary: string; body: string }>> = {};
+    for (const loc of LOCALES) {
+      if (loc === sourceLocale) continue;
+      if (copies[loc].title.trim()) {
+        translations[loc] = copies[loc];
+      }
+    }
+    return {
+      slug: slug.trim(),
+      title: src.title,
+      summary: src.summary,
+      body: src.body,
+      source_locale: sourceLocale,
+      translations,
+      category,
+      format,
+      tags: tagsText
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+  };
+
+  const saveMut = useMutation({
+    mutationFn: () => {
+      const payload = buildPayload();
+      if (selectedId === "new") {
+        return apiFetch<BlogPostFull>("/api/v1/blog/posts", { method: "POST", body: payload });
+      }
+      return apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}`, {
+        method: "PUT",
+        body: { ...payload, revision },
+      });
+    },
+    onSuccess: (saved) => {
+      setStaleConflict(false);
+      setSelectedId(saved.id);
+      setRevision(saved.revision);
+      toast(`Saved draft rev ${saved.revision}`);
+      void qc.invalidateQueries({ queryKey: ["blog-posts"] });
+      void qc.invalidateQueries({ queryKey: ["blog-post", saved.id] });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 409 && err.code === "stale") {
+        setStaleConflict(true);
+      }
+      toast(err instanceof Error ? err.message : "Save failed", "error");
+    },
+  });
+
+  const publishMut = useMutation({
+    mutationFn: () =>
+      apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}/publish`, { method: "POST", body: { revision } }),
+    onSuccess: (pub) => {
+      toast(`Published /blog/${pub.slug}`);
+      void qc.invalidateQueries({ queryKey: ["blog-posts"] });
+      void qc.invalidateQueries({ queryKey: ["blog-post", pub.id] });
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 409 && err.code === "stale") setStaleConflict(true);
+      toast(err instanceof Error ? err.message : "Publish failed", "error");
+    },
+  });
+
+  const withdrawMut = useMutation({
+    mutationFn: () => apiFetch<BlogPostFull>(`/api/v1/blog/posts/${selectedId}/withdraw`, { method: "POST" }),
+    onSuccess: (res) => {
+      toast(`Withdrew /blog/${res.slug}`);
+      void qc.invalidateQueries({ queryKey: ["blog-posts"] });
+      void qc.invalidateQueries({ queryKey: ["blog-post", res.id] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : "Withdraw failed", "error"),
+  });
+
+  const deleteMut = useMutation({
+    mutationFn: () => apiFetch(`/api/v1/blog/posts/${selectedId}`, { method: "DELETE" }),
+    onSuccess: () => {
+      toast("Deleted post");
+      setSelectedId(null);
+      void qc.invalidateQueries({ queryKey: ["blog-posts"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : "Delete failed", "error"),
+  });
+
+  const featuredMut = useMutation({
+    mutationFn: (ids: number[]) => apiFetch<{ featured: number[] }>("/api/v1/blog/featured", { method: "PUT", body: { featured: ids } }),
+    onSuccess: () => {
+      toast("Updated pinned blog posts");
+      void qc.invalidateQueries({ queryKey: ["blog-posts"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : "Failed to update pins", "error"),
+  });
+
+  const featuredIds = listData?.featured ?? [];
+  const posts = listData?.posts ?? [];
+  const isPinned = typeof selectedId === "number" && featuredIds.includes(selectedId);
+
+  const togglePin = (id: number) => {
+    const next = featuredIds.includes(id) ? featuredIds.filter((x) => x !== id) : [...featuredIds, id];
+    featuredMut.mutate(next);
+  };
+
+  const movePin = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= featuredIds.length) return;
+    const next = [...featuredIds];
+    [next[idx], next[target]] = [next[target]!, next[idx]!];
+    featuredMut.mutate(next);
+  };
+
+  const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const res = await apiUploadImage(file);
+      const snippet = format === "html" ? `<img src="${res.path}" alt="" loading="lazy">` : `\n![](${res.path})\n`;
+      updateCurrentCopy({ body: currentCopy.body + snippet });
+      toast(`Uploaded ${res.path}`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : "Image upload failed", "error");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-bold tracking-tight">Blog CMS</h1>
+          <p className="text-xs text-muted-foreground">
+            4 locales (<code>en / zh-CN / zh-TW / ja</code>), optimistic-lock revisions, overview pins (max 12), and
+            opaque sandboxed preview.
+          </p>
+        </div>
+        <Button variant="default" size="sm" onClick={() => setSelectedId("new")}>
+          <Plus className="h-3.5 w-3.5" />
+          New Post
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[290px_minmax(0,1fr)]">
+        {/* Left Sidebar: Pinned + All Posts */}
+        <div className="flex flex-col gap-3">
+          <Card>
+            <CardHeader>
+              <CardTitle>Pinned Overview ({featuredIds.length}/12)</CardTitle>
+            </CardHeader>
+            <div className="divide-y divide-border">
+              {featuredIds.length === 0 ? (
+                <div className="px-3 py-4 text-center text-xs text-muted-foreground">No pinned posts</div>
+              ) : (
+                featuredIds.map((pid, idx) => {
+                  const p = posts.find((x) => x.id === pid);
+                  return (
+                    <div key={pid} className="flex items-center justify-between gap-1 px-3 py-2 text-xs">
+                      <span className="truncate font-medium">{p?.title ?? `#${pid}`}</span>
+                      <div className="flex shrink-0 items-center">
+                        <Button size="icon" variant="ghost" disabled={idx === 0} onClick={() => movePin(idx, -1)}>
+                          <ArrowUp className="h-3 w-3" />
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          disabled={idx === featuredIds.length - 1}
+                          onClick={() => movePin(idx, 1)}
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => togglePin(pid)}>
+                          Unpin
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>All Posts ({posts.length})</CardTitle>
+            </CardHeader>
+            <div className="max-h-[540px] divide-y divide-border overflow-y-auto">
+              {isLoading ? (
+                <div className="py-6 text-center text-xs text-muted-foreground">Loading posts…</div>
+              ) : (
+                posts.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedId(p.id)}
+                    className={`flex w-full cursor-pointer flex-col gap-1 px-3 py-2.5 text-left text-xs transition-colors hover:bg-muted/60 ${
+                      selectedId === p.id ? "bg-accent" : ""
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-semibold">{p.title}</span>
+                      <Badge variant={p.state === "published" ? "success" : p.state === "changed" ? "warning" : "info"}>
+                        {p.state}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-[10.5px] text-muted-foreground">
+                      <span className="truncate">
+                        {p.category} · /blog/{p.slug}
+                      </span>
+                      <span>{formatRelative(p.updated_at)}</span>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </Card>
+        </div>
+
+        {/* Right Workspace: Editor */}
+        <Card>
+          <CardHeader className="flex-wrap">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <CardTitle className="truncate">
+                  {selectedId === "new" ? "New Blog Post" : fullPost?.title ?? "Select a post"}
+                </CardTitle>
+                {typeof selectedId === "number" && <Badge className="font-mono">rev {revision}</Badge>}
+              </div>
+              <CardDescription className="font-mono">
+                {slug ? `https://gizlet.io/blog/${slug}` : "unsaved draft"} · {format}
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {typeof selectedId === "number" && (
+                <Button size="sm" variant="outline" onClick={() => togglePin(selectedId)}>
+                  <Pin className="h-3 w-3" />
+                  {isPinned ? "Pinned" : "Pin"}
+                </Button>
+              )}
+              <Button size="sm" variant="outline" disabled={saveMut.isPending} onClick={() => saveMut.mutate()}>
+                Save Draft
+              </Button>
+              {typeof selectedId === "number" && (
+                <>
+                  <Button size="sm" variant="default" disabled={publishMut.isPending} onClick={() => publishMut.mutate()}>
+                    Publish rev {revision}
+                  </Button>
+                  {fullPost?.state !== "draft" && (
+                    <Button size="sm" variant="outline" disabled={withdrawMut.isPending} onClick={() => withdrawMut.mutate()}>
+                      Withdraw
+                    </Button>
+                  )}
+                  <Button size="sm" variant="destructive" disabled={deleteMut.isPending} onClick={() => deleteMut.mutate()}>
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </>
+              )}
+            </div>
+          </CardHeader>
+
+          <CardContent className="flex flex-col gap-3">
+            {staleConflict && (
+              <div className="flex items-center justify-between rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                <span>Conflict (409 stale): another editor updated this post. Reload to get the latest revision.</span>
+                <Button size="sm" variant="outline" onClick={() => void refetchPost()}>
+                  Reload Latest
+                </Button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">Slug</label>
+                <Input value={slug} onChange={(e) => setSlug(e.target.value)} className="font-mono" placeholder="my-post-slug" />
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">Category</label>
+                <NativeSelect value={category} onChange={(e) => setCategory(e.target.value)}>
+                  {CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">Format</label>
+                <NativeSelect value={format} onChange={(e) => setFormat(e.target.value as "markdown" | "html")}>
+                  <option value="markdown">markdown</option>
+                  <option value="html">html (sandboxed)</option>
+                </NativeSelect>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-medium text-muted-foreground">Source Locale</label>
+                <NativeSelect value={sourceLocale} onChange={(e) => setSourceLocale(e.target.value as Locale)}>
+                  {LOCALES.map((loc) => (
+                    <option key={loc} value={loc}>
+                      {loc}
+                    </option>
+                  ))}
+                </NativeSelect>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-medium text-muted-foreground">Tags (comma separated)</label>
+              <Input value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="os, release, raylib" />
+            </div>
+
+            {/* Locale + Write/Preview switcher */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                {LOCALES.map((loc) => {
+                  const filled = Boolean(copies[loc].title.trim());
+                  return (
+                    <button
+                      key={loc}
+                      type="button"
+                      onClick={() => setActiveLocale(loc)}
+                      className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
+                        activeLocale === loc
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {loc} {filled ? "✓" : "·"}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageFile} />
+                <Button size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                  <ImagePlus className="h-3.5 w-3.5" />
+                  Upload Image
+                </Button>
+                <div className="inline-flex rounded-md border border-border bg-muted p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setMode("write")}
+                    className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
+                      mode === "write" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                    }`}
+                  >
+                    Write
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMode("preview")}
+                    className={`cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium ${
+                      mode === "preview" ? "bg-background text-foreground shadow-xs" : "text-muted-foreground"
+                    }`}
+                  >
+                    Sandboxed Preview
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <Input
+                value={currentCopy.title}
+                onChange={(e) => updateCurrentCopy({ title: e.target.value })}
+                placeholder={`Title (${activeLocale})`}
+              />
+              <Input
+                value={currentCopy.summary}
+                onChange={(e) => updateCurrentCopy({ summary: e.target.value })}
+                placeholder={`Summary (${activeLocale})`}
+              />
+            </div>
+
+            {mode === "write" ? (
+              <BlogEditorCodeMirror
+                value={currentCopy.body}
+                format={format}
+                dark={dark}
+                onChange={(next) => updateCurrentCopy({ body: next })}
+                onImageUploaded={(p) => toast(`Uploaded ${p}`)}
+                onError={(m) => toast(m, "error")}
+              />
+            ) : format === "html" ? (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <Badge variant="info">Sandboxed Frame · Opaque Origin (no allow-same-origin)</Badge>
+                  <span className="font-mono">/blog-frame/preview</span>
+                </div>
+                <SandboxedPreview body={currentCopy.body} lang={activeLocale} title={currentCopy.title || "HTML Preview"} />
+              </div>
+            ) : (
+              <div
+                ref={previewContainerRef}
+                className="blog-prose min-h-[260px] rounded-md border border-border bg-sidebar p-4 text-sm"
+                dangerouslySetInnerHTML={{ __html: previewHtml }}
+              />
+            )}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

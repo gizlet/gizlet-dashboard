@@ -1,0 +1,60 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gizlet-dashboard",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "placement": { "mode": "smart" },
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "dashboard.gizlet.io", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gizlet",
+      "database_id": "aea72ef2-aafb-4a5a-b6dc-047c9953788f"
+    },
+    {
+      "binding": "DASHBOARD_DB",
+      "database_name": "gizlet-dashboard",
+      "database_id": "6a8ef7c9-1b0b-43e8-8e1b-64c065fca4d1",
+      "migrations_dir": "migrations/d1"
+    },
+    {
+      "binding": "STATUS_DB",
+      "database_name": "gizlet-status",
+      "database_id": "4f71069c-90fe-469a-ab65-8cd7313ef6be"
+    }
+  ],
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "6676943a0aeb4aefb65f375f98f3c0e3"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "gizlet-assets" },
+    { "binding": "CLOUD", "bucket_name": "gizlet-cloud" }
+  ],
+  "images": { "binding": "IMAGES" },
+  "queues": {
+    "producers": [{ "binding": "MIRROR", "queue": "gizlet-mirror" }]
+  },
+  "vars": {
+    "DASHBOARD_ORIGIN": "https://dashboard.gizlet.io",
+    "SITE_ORIGIN": "https://gizlet.io",
+    "DL_ORIGIN": "https://gizlet.io/assets",
+    "GITHUB_API": "https://api.github.com",
+    "GITHUB_APP_CLIENT_ID": "Iv23liesfsX4BHK81hC5",
+    "DEV_HOST_OVERRIDE": "0"
+  },
+  "observability": { "enabled": true }
+}

@@ -1,0 +1,128 @@
+import { expect, test } from "@playwright/test";
+
+test.describe("Gizlet Dashboard E2E", () => {
+  test.beforeAll(async ({ request }) => {
+    const seed = await request.post("/api/v1/dev/seed");
+    expect(seed.ok()).toBeTruthy();
+  });
+
+  test("unauthenticated visitor sees sign-in guard pointing to gizlet.io/login", async ({ page }) => {
+    await page.goto("/overview");
+    await expect(page.getByRole("heading", { name: "Sign in to Gizlet Console" })).toBeVisible();
+    const link = page.getByRole("link", { name: /Continue to gizlet\.io Sign In/i });
+    const href = await link.getAttribute("href");
+    expect(href).toContain("https://gizlet.io/login?next=");
+  });
+
+  test("non-staff user sees access restricted guard", async ({ page, request }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_member", name: "Regular Member", email: "member@e2e.test", roles: [] },
+    });
+    expect(res.ok()).toBeTruthy();
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/overview");
+    await expect(page.getByRole("heading", { name: "Access Restricted" })).toBeVisible();
+    await expect(page.getByText("member@e2e.test")).toBeVisible();
+  });
+
+  test("editor only sees Blog CMS + Overview + Audit Log and cannot open Users", async ({ page, request }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_editor", name: "Eve Editor", email: "eve@e2e.test", roles: ["editor"] },
+    });
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/overview");
+    await expect(page.getByRole("button", { name: "Blog CMS", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Users, Staff & Fame", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Gizlets & Featured", exact: true })).toHaveCount(0);
+
+    // Direct navigation to admin route redirects to /overview
+    await page.goto("/users");
+    await expect(page).toHaveURL(/\/overview$/);
+  });
+
+  test("admin navigates via ⌘K, inspects Gizlet sheet, previews sandboxed HTML without XSS cookie/session theft, and verifies Audit Log", async ({
+    page,
+    request,
+  }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_admin", name: "Alice Admin", email: "alice@e2e.test", handle: "alice", roles: ["admin"] },
+    });
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/overview");
+    await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Users, Staff & Fame" })).toBeVisible();
+
+    // Open command palette with Ctrl+K / Meta+K and jump to Gizlets
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+    await expect(page.getByPlaceholder(/Jump to workspace/i)).toBeVisible();
+    await page.getByRole("button", { name: /Go to Gizlets & Featured/i }).click();
+    await expect(page).toHaveURL(/\/gizlets/);
+
+    // Open Overeaten detail sheet
+    await page.getByText("Overeaten").first().click();
+    await expect(page.getByRole("heading", { name: "github.com/gizlet/overeaten" })).toBeVisible();
+
+    // Navigate to Blog CMS and verify sandboxed preview isolates malicious script
+    await page.goto("/blog");
+    await page.getByRole("button", { name: /New Post/i }).click();
+    await page.getByPlaceholder("my-post-slug").fill("e2e-sandbox-test");
+    await page.locator("select").nth(1).selectOption("html");
+    await page.getByPlaceholder("Title (en)").fill("Sandbox Isolation Proof");
+
+    // Inject HTML payload attempting to read parent cookies, localStorage, and fetch /api/v1/session
+    const xssPayload = [
+      "<div id='probe'>pending</div>",
+      "<script>",
+      "(async () => {",
+      "  const results = { origin: window.origin, cookieErr: false, fetchOk: false };",
+      "  try { void document.cookie; } catch (e) { results.cookieErr = true; }",
+      "  try {",
+      "    const r = await fetch('/api/v1/session', { credentials: 'include' });",
+      "    results.fetchOk = r.ok;",
+      "  } catch (e) { results.fetchOk = false; }",
+      "  document.getElementById('probe').textContent = JSON.stringify(results);",
+      "})();",
+      "</script>",
+    ].join("\n");
+
+    const cmEditor = page.locator(".cm-content");
+    await cmEditor.click();
+    await page.keyboard.insertText(xssPayload);
+
+    await page.getByRole("button", { name: "Sandboxed Preview" }).click();
+    const iframe = page.locator('iframe[src="/blog-frame/preview"]');
+    await expect(iframe).toBeVisible();
+
+    const frame = page.frameLocator('iframe[src="/blog-frame/preview"]');
+    const probe = frame.locator("#probe");
+    await expect(probe).toContainText('"origin":"null"', { timeout: 10_000 });
+    const parsed = JSON.parse((await probe.textContent()) ?? "{}") as {
+      origin: string;
+      cookieErr: boolean;
+      fetchOk: boolean;
+    };
+    expect(parsed.origin).toBe("null");
+    expect(parsed.cookieErr).toBe(true);
+    expect(parsed.fetchOk).toBe(false);
+
+    // Save draft and verify it is recorded in Audit Log
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText(/Saved draft rev 1/i)).toBeVisible();
+
+    await page.goto("/ops");
+    await page.getByRole("tab", { name: /Audit Log/i }).click();
+    await expect(page.getByText("blog.create")).toBeVisible();
+  });
+});

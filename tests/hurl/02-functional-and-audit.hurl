@@ -1,0 +1,388 @@
+# 02: Functional end-to-end flows across all 8 console domains + immutable audit trail
+
+# Provision users (idempotent upsert)
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{"id":"usr_admin","name":"Alice Admin","email":"alice@gizlet.test","handle":"alice","roles":["admin"]}
+HTTP 201
+[Captures]
+admin_cookie: jsonpath "$.cookie"
+
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{"id":"usr_editor","name":"Eve Editor","email":"eve@gizlet.test","roles":["editor"]}
+HTTP 201
+[Captures]
+editor_bearer: jsonpath "$.session_token"
+
+# 1. Overview
+GET {{base}}/api/v1/overview?range=7d
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets.total" >= 4
+jsonpath "$.blog.total" >= 1
+jsonpath "$.probes" count >= 1
+
+# 2. Gizlets, Marks, Visibility, Operator Notes & Store Featured
+GET {{base}}/api/v1/gizlets?q=overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
+
+GET {{base}}/api/v1/gizlets/github.com/gizlet/overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.name" == "Overeaten"
+jsonpath "$.releases" count >= 1
+
+PUT {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/marks/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"note":"Great pocket synth"}
+HTTP 200
+
+POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/visibility
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"visibility":"listed"}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.visibility" == "listed"
+jsonpath "$.gizlet.locked" == true
+
+POST {{base}}/api/v1/notes
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"target_type":"gizlet","target_id":"gizlet.io/kuro/pixel-synth","body":"Verified on R36S hardware"}
+HTTP 201
+[Captures]
+note_id: jsonpath "$.note.id"
+
+GET {{base}}/api/v1/notes?target_type=gizlet&target_id=gizlet.io/kuro/pixel-synth
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.notes[0].body" == "Verified on R36S hardware"
+
+DELETE {{base}}/api/v1/notes/{{note_id}}
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+HTTP 204
+
+PUT {{base}}/api/v1/featured
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{
+  "collections": [
+    {"id":"hero","title":"Featured","layout":"hero","repos":["gizlet/overeaten"]},
+    {"id":"staff-picks","title":"Staff picks","titles":{"zh-CN":"编辑精选"},"layout":"row","repos":["gizlet/overeaten","gizlet.io/kuro/pixel-synth"]}
+  ]
+}
+HTTP 200
+[Asserts]
+jsonpath "$.collections" count == 2
+jsonpath "$.collections[0].repos[0]" == "github.com/gizlet/overeaten"
+
+GET {{base}}/api/v1/featured
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.collections[1].titles['zh-CN']" == "编辑精选"
+
+# 3. Releases & Malware Scan Override
+GET {{base}}/api/v1/releases?stuck=1
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.releases[0].stuck" == true
+
+POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/releases/v0.3.0/scan
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"result":"clean","engine":"ClamAV","note":"Verified clean"}
+HTTP 200
+[Asserts]
+jsonpath "$.scan.result" == "clean"
+
+POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/releases/v0.3.0/scan
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"result":"infected","engine":"ClamAV","note":"Test EICAR quarantine"}
+HTTP 200
+[Asserts]
+jsonpath "$.scan.result" == "infected"
+jsonpath "$.quarantined_count" >= 1
+
+# 4. Blog CMS 4-locale lifecycle (via editor bearer)
+POST {{base}}/api/v1/blog/posts
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{
+  "slug": "launch-note-{{run}}",
+  "title": "Launch Note",
+  "summary": "Short summary",
+  "body": "# Launch\n\n```html live\n<p>Interactive</p>\n```",
+  "source_locale": "en",
+  "category": "news",
+  "format": "markdown",
+  "tags": ["release"],
+  "translations": {
+    "zh-CN": {"title":"上线说明","summary":"简介","body":"# 上线"}
+  }
+}
+HTTP 201
+[Captures]
+post_id: jsonpath "$.id"
+[Asserts]
+jsonpath "$.state" == "draft"
+jsonpath "$.revision" == 1
+
+# Optimistic lock update + stale revision 409 check
+PUT {{base}}/api/v1/blog/posts/{{post_id}}
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{
+  "slug": "launch-note-{{run}}",
+  "title": "Launch Note v2",
+  "summary": "Short summary",
+  "body": "# Launch v2",
+  "source_locale": "en",
+  "category": "news",
+  "format": "markdown",
+  "revision": 1
+}
+HTTP 200
+[Asserts]
+jsonpath "$.revision" == 2
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{
+  "slug": "launch-note-{{run}}",
+  "title": "Stale write",
+  "summary": "s",
+  "body": "b",
+  "source_locale": "en",
+  "category": "news",
+  "format": "markdown",
+  "revision": 1
+}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "stale"
+
+POST {{base}}/api/v1/blog/preview
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{"body":"# Preview\n\n```html live\n<div>Hi</div>\n```","locale":"en"}
+HTTP 200
+[Asserts]
+jsonpath "$.html" contains "/blog-frame/preview"
+jsonpath "$.html" contains "data-live=\"1\""
+
+POST {{base}}/api/v1/blog/posts/{{post_id}}/publish
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{"revision":2}
+HTTP 200
+[Asserts]
+jsonpath "$.state" == "published"
+
+PUT {{base}}/api/v1/blog/featured
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{"featured":[{{post_id}}]}
+HTTP 200
+[Asserts]
+jsonpath "$.featured[0]" == {{post_id}}
+
+POST {{base}}/api/v1/blog/posts/{{post_id}}/withdraw
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.state" == "draft"
+
+DELETE {{base}}/api/v1/blog/posts/{{post_id}}
+Authorization: Bearer {{editor_bearer}}
+HTTP 204
+
+# 5. DMCA Takedown + Reverse & Comments Moderation
+POST {{base}}/api/v1/dmca/takedowns
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{
+  "repo": "github.com/momo-dev/gba-companion",
+  "kind": "dmca",
+  "visibility": "blocked",
+  "claimant": "Rights Holder Inc",
+  "reference": "DMCA-2026-01",
+  "reason": "Test takedown"
+}
+HTTP 201
+[Captures]
+takedown_id: jsonpath "$.id"
+[Asserts]
+jsonpath "$.repeat_infringer_count" == 1
+
+GET {{base}}/api/v1/dmca
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.takedowns[0].id" == {{takedown_id}}
+jsonpath "$.strikes[0].strike_count" == 1
+
+POST {{base}}/api/v1/dmca/takedowns/{{takedown_id}}/reverse
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"reason":"Counter-notice accepted","restore":true}
+HTTP 200
+[Asserts]
+jsonpath "$.strike_count" == 0
+jsonpath "$.restored_visibility" == "published"
+
+GET {{base}}/api/v1/comments
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.comments[0].id" == 1
+
+DELETE {{base}}/api/v1/comments/1
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+HTTP 204
+
+# 6. Handheld Ports & Short Links
+GET {{base}}/api/v1/handhelds?q=r36h
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.handhelds[0].id" == "r36h"
+jsonpath "$.handhelds[0].wants" == 2
+
+PUT {{base}}/api/v1/handhelds/r36h/port
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"progress":"developing","estimated_release_date":"2027-02-01"}
+HTTP 200
+[Asserts]
+jsonpath "$.progress" == "developing"
+jsonpath "$.estimated_release_date" == "2027-02-01"
+
+PUT {{base}}/api/v1/links/ove
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"repo":"gizlet/overeaten"}
+HTTP 200
+[Asserts]
+jsonpath "$.id" == "ove"
+jsonpath "$.repo" == "github.com/gizlet/overeaten"
+
+GET {{base}}/api/v1/links?q=ove
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.links[0].id" == "ove"
+
+DELETE {{base}}/api/v1/links/ove
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+HTTP 204
+
+# 7. Users Quota & Fame Seasons
+GET {{base}}/api/v1/users?q=alice
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.users[0].email" == "alice@gizlet.test"
+
+PUT {{base}}/api/v1/users/usr_editor/link-min-length
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"min_length":3}
+HTTP 200
+[Asserts]
+jsonpath "$.link_min_length" == 3
+
+GET {{base}}/api/v1/fame/seasons
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.seasons[0].number" == 0
+
+PUT {{base}}/api/v1/fame/seasons/1
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"starts_at":"2028-01-01T00:00:00Z","tiers":[0,50,150,400,1000,2500,6000]}
+HTTP 200
+[Asserts]
+jsonpath "$.seasons" count == 2
+
+POST {{base}}/api/v1/fame/maintain
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+
+GET {{base}}/api/v1/fame/events
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.events" count >= 1
+
+# 8. Ops Health & Immutable Audit Log
+GET {{base}}/api/v1/ops/health
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.releases.os.stable.tag" == "v0.9.0"
+jsonpath "$.releases.os.dev.tag" == "v0.9.1-dev.2"
+jsonpath "$.releases.macos.tag" == "v0.2.1"
+jsonpath "$.releases.windows.version" == "0.2.1"
+jsonpath "$.regions" count == 6
+
+# Admin sees full audit trail
+GET {{base}}/api/v1/audit-logs?action=featured.update
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].action" == "featured.update"
+jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
+
+GET {{base}}/api/v1/audit-logs?action=dmca.takedown
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].target_type" == "takedown"
+jsonpath "$.logs[0].after.repo" == "github.com/momo-dev/gba-companion"
+
+# Editor only sees their own audit rows (cannot see admin's featured.update)
+GET {{base}}/api/v1/audit-logs?action=featured.update
+Authorization: Bearer {{editor_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs" count == 0
+
+GET {{base}}/api/v1/audit-logs?action=blog.publish
+Authorization: Bearer {{editor_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].actor_email" == "eve@gizlet.test"
