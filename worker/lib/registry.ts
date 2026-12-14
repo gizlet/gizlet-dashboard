@@ -186,43 +186,6 @@ export async function deleteGizlet(env: Pick<Env, "DB" | "BUCKET">, repo: string
   return true;
 }
 
-export async function markAwesome(
-  env: Pick<Env, "DB">,
-  ctx: { waitUntil(p: Promise<unknown>): void },
-  repo: string,
-  on: boolean,
-  note: string | null,
-  actor: Actor | null,
-): Promise<{ changed: boolean; marks: string[]; score: number } | null> {
-  const had = Boolean(
-    await env.DB.prepare("SELECT 1 FROM marks WHERE repo = ? AND mark = 'awesome'").bind(repo).first(),
-  );
-  if (on) {
-    await env.DB.prepare(
-      `INSERT INTO marks (repo, mark, note, created_at) VALUES (?, 'awesome', ?, ?)
-       ON CONFLICT (repo, mark) DO UPDATE SET note = excluded.note`,
-    )
-      .bind(repo, note, Date.now())
-      .run();
-  } else {
-    await env.DB.prepare("DELETE FROM marks WHERE repo = ? AND mark = 'awesome'").bind(repo).run();
-  }
-  await rescore(env, repo);
-  const g = await env.DB.prepare("SELECT marks, score FROM gizlets WHERE repo = ?")
-    .bind(repo)
-    .first<{ marks: string; score: number }>();
-  if (!g) return null;
-  if (had !== on) {
-    logEvent(env, ctx, {
-      action: on ? "awesome" : "unawesome",
-      repo,
-      actor,
-      detail: on && note ? { note } : {},
-    });
-  }
-  return { changed: had !== on, marks: parseJson<string[]>(g.marks, []), score: g.score };
-}
-
 /** Requeue a release onto the shared gizlet-mirror Queue (bumping revision and resetting status to pending). */
 export async function requeueRelease(
   env: Pick<Env, "DB" | "MIRROR">,

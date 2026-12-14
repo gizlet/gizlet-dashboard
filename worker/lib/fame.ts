@@ -5,8 +5,8 @@ import { isHostedKey } from "./repo.ts";
 export const FAME_ACTIONS = ["download", "like", "unlike", "comment", "uncomment", "rate", "rerate", "list", "unlist", "awesome", "unawesome"] as const;
 export type FameAction = (typeof FAME_ACTIONS)[number];
 
-export type ScoredKind = "download" | "like" | "comment" | "rate" | "list" | "awesome";
-export const SCORED_KINDS: readonly ScoredKind[] = ["download", "like", "comment", "rate", "list", "awesome"];
+export type ScoredKind = "download" | "like" | "comment" | "rate" | "list";
+export const SCORED_KINDS: readonly ScoredKind[] = ["download", "like", "comment", "rate", "list"];
 
 export const FAME_POINTS: Record<ScoredKind, { user: number; gizlet: number }> = {
   download: { user: 1, gizlet: 1 },
@@ -14,10 +14,9 @@ export const FAME_POINTS: Record<ScoredKind, { user: number; gizlet: number }> =
   comment: { user: 2, gizlet: 10 },
   rate: { user: 1, gizlet: 0 },
   list: { user: 0, gizlet: 50 },
-  awesome: { user: 0, gizlet: 100 },
 };
 
-export const ONCE_PER_GIZLET: readonly ScoredKind[] = ["list", "awesome"];
+export const ONCE_PER_GIZLET: readonly ScoredKind[] = ["list"];
 export type Outcome = "scored" | "repeat" | "not_listed" | "author" | "unclaimed" | "reply" | "no_points" | "withdrawn";
 export const PENDING_OUTCOMES: readonly Outcome[] = ["not_listed", "unclaimed"];
 
@@ -167,7 +166,7 @@ export const seasonJson = (s: SeasonRow, now = Date.now()) => ({
 
 function recordValues(season: SeasonRow, kind: ScoredKind, g: { repo: string; owner: string }, userId: string | null, eventId: number | null, day: string, now: number) {
   const points = FAME_POINTS[kind];
-  const once = kind === "list" || kind === "awesome";
+  const once = kind === "list";
   return [recordKey(season.number, kind, g.repo, userId), season.number, kind, g.repo, g.owner.toLowerCase(), once ? null : userId, once ? 0 : points.user, points.gizlet, eventId, day, now];
 }
 
@@ -284,7 +283,6 @@ const parseDetail = (s: string): Record<string, unknown> => {
 };
 
 async function stillThere(env: Pick<Env, "DB">, e: EventRow, userId: string | null): Promise<boolean> {
-  if (e.action === "awesome") return Boolean(await env.DB.prepare("SELECT 1 FROM marks WHERE repo = ? AND mark = 'awesome'").bind(e.repo).first());
   if (userId === null) return true;
   if (e.action === "like") return Boolean(await env.DB.prepare("SELECT 1 FROM likes WHERE repo = ? AND user_id = ?").bind(e.repo, userId).first());
   if (e.action === "rate") return Boolean(await env.DB.prepare("SELECT 1 FROM ratings WHERE repo = ? AND user_id = ?").bind(e.repo, userId).first());

@@ -112,7 +112,7 @@ CREATE TABLE links (
 );
 CREATE UNIQUE INDEX links_current ON links (gizlet) WHERE expires_at IS NULL;
 CREATE INDEX links_gizlet ON links (gizlet, expires_at);
-CREATE TABLE IF NOT EXISTS "handheld_ports" (
+CREATE TABLE "handheld_ports" (
   handheld TEXT PRIMARY KEY NOT NULL,
   progress TEXT NOT NULL CHECK (progress IN ('developing', 'voting', 'unpicked')),
   estimated_release_date TEXT CHECK (progress = 'developing' OR estimated_release_date IS NULL)
@@ -185,7 +185,7 @@ CREATE TABLE blog_posts (
   published_by TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
-, source_locale TEXT NOT NULL DEFAULT 'en', category TEXT NOT NULL DEFAULT 'uncategorized', tags TEXT NOT NULL DEFAULT '[]', translation_key TEXT NOT NULL DEFAULT '', published_source_locale TEXT, published_category TEXT, published_tags TEXT, published_translation_key TEXT, format TEXT NOT NULL DEFAULT 'markdown' CHECK (format IN ('markdown', 'html')), published_format TEXT NOT NULL DEFAULT 'markdown' CHECK (published_format IN ('markdown', 'html')));
+, source_locale TEXT NOT NULL DEFAULT 'en', category TEXT NOT NULL DEFAULT 'uncategorized', tags TEXT NOT NULL DEFAULT '[]', translation_key TEXT NOT NULL DEFAULT '', published_source_locale TEXT, published_category TEXT, published_tags TEXT, published_translation_key TEXT, format TEXT NOT NULL DEFAULT 'markdown' CHECK (format IN ('markdown', 'html')), published_format TEXT NOT NULL DEFAULT 'markdown' CHECK (published_format IN ('markdown', 'html')), helpful_count INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX blog_posts_published ON blog_posts (published_at DESC) WHERE published_slug IS NOT NULL;
 CREATE TABLE blog_translations (
   post_id INTEGER NOT NULL REFERENCES blog_posts(id) ON DELETE CASCADE,
@@ -503,5 +503,10 @@ CREATE TRIGGER remove_gizlet AFTER INSERT ON deleted_gizlets BEGIN
   DELETE FROM misses WHERE repo = NEW.repo;
   DELETE FROM gizlets WHERE repo = NEW.repo;
 END;
-
-INSERT OR IGNORE INTO seasons (number, started_at, tiers) VALUES (0, CAST(strftime('%s', 'now') AS INTEGER) * 1000, '[0,100,300,800,2000,5000,10000]');
+CREATE TABLE blog_helpful (
+  post_id INTEGER NOT NULL REFERENCES blog_posts(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+CREATE INDEX blog_helpful_user ON blog_helpful (user_id, created_at DESC);

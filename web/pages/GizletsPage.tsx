@@ -7,13 +7,13 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { Plus, Trash2, X } from "lucide-react";
+import { Trash2, X } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, NativeSelect } from "@/components/ui/input";
 import {
   Dialog,
@@ -22,7 +22,6 @@ import {
   DialogTitle,
   Sheet,
   SheetContent,
-  Switch,
   Table,
   Tabs,
   TabsContent,
@@ -47,7 +46,6 @@ interface GizletItem {
   reason: string | null;
   publish: boolean;
   marks: string[];
-  awesome: boolean;
   scanned: boolean;
   score: number;
   flame: number;
@@ -84,8 +82,7 @@ interface GizletDetailResponse {
 }
 
 interface FeaturedGizletItem extends GizletItem {
-  awesome_note: string | null;
-  featured_at: string;
+  created_at: string;
   rank_score: number;
 }
 
@@ -183,12 +180,11 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
           const g = info.row.original;
           return (
             <div className="flex flex-wrap gap-1">
-              {g.awesome && <Badge variant="success">{t("gizlets.mark.awesome")}</Badge>}
               {g.scanned && <Badge variant="info">{t("gizlets.mark.scanned")}</Badge>}
               {g.warnings.length > 0 && (
                 <Badge variant="warning">{t("gizlets.mark.warnCount", { n: g.warnings.length })}</Badge>
               )}
-              {!g.awesome && !g.scanned && !g.warnings.length && <span className="text-muted-foreground">—</span>}
+              {!g.scanned && !g.warnings.length && <span className="text-muted-foreground">—</span>}
             </div>
           );
         },
@@ -225,11 +221,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 space-y-1">
           <h1 className="text-lg font-bold leading-snug tracking-tight">{t("gizlets.title")}</h1>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {t("gizlets.subtitlePrefix")}
-            <code>awesome</code>
-            {t("gizlets.subtitleSuffix")}
-          </p>
+          <p className="text-xs leading-relaxed text-muted-foreground">{t("gizlets.subtitle")}</p>
         </div>
         <TabsList className="shrink-0">
           <TabsTrigger value="all">{t("gizlets.tab.all", { n: data?.gizlets.length ?? 0 })}</TabsTrigger>
@@ -414,18 +406,6 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
     onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.visFailed"), "error"),
   });
 
-  const awesomeMut = useMutation({
-    mutationFn: (on: boolean) =>
-      apiFetch(`/api/v1/gizlets/${repo}/marks/awesome`, { method: on ? "PUT" : "DELETE", body: on ? {} : undefined }),
-    onSuccess: (_res, on) => {
-      toast(on ? t("gizlets.toast.awesomeAdded", { repo }) : t("gizlets.toast.awesomeRemoved", { repo }));
-      void qc.invalidateQueries({ queryKey: ["gizlets"] });
-      void qc.invalidateQueries({ queryKey: ["featured"] });
-      void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
-    },
-    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.markFailed"), "error"),
-  });
-
   const noteMut = useMutation({
     mutationFn: () =>
       apiFetch("/api/v1/notes", { method: "POST", body: { target_type: "gizlet", target_id: repo, body: noteBody } }),
@@ -530,21 +510,6 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
                       {t("gizlets.inspector.saveVisibility")}
                     </Button>
                   </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3.5 py-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">{t("gizlets.inspector.awesomeTitle")}</div>
-                    <div className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
-                      {t("gizlets.inspector.awesomeDesc")}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={g.awesome}
-                    disabled={awesomeMut.isPending}
-                    onCheckedChange={(checked) => awesomeMut.mutate(checked)}
-                    aria-label={t("gizlets.inspector.awesomeAria")}
-                  />
                 </div>
 
                 <div>
@@ -669,56 +634,12 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
   );
 }
 
-function normalizeRepoPath(raw: string): string | null {
-  const s = raw.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  if (!s) return null;
-  const parts = s.split("/");
-  if (parts.length === 2 && parts[0] && parts[1]) return `github.com/${parts[0].toLowerCase()}/${parts[1].toLowerCase()}`;
-  if (parts.length === 3 && (parts[0] === "github.com" || parts[0] === "gizlet.io") && parts[1] && parts[2]) {
-    return `${parts[0]}/${parts[1].toLowerCase()}/${parts[2].toLowerCase()}`;
-  }
-  return null;
-}
-
 function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
-  const qc = useQueryClient();
-  const { toast } = useToast();
   const { locale, t } = useI18n();
-  const [repoInput, setRepoInput] = React.useState("");
-  const [noteInput, setNoteInput] = React.useState("");
 
   const { data, isLoading } = useQuery({
     queryKey: ["featured"],
-    queryFn: () => apiFetch<{ mode: "awesome"; gizlets: FeaturedGizletItem[] }>("/api/v1/featured"),
-  });
-
-  const addAwesomeMut = useMutation({
-    mutationFn: () => {
-      const key = normalizeRepoPath(repoInput);
-      if (!key) throw new Error(t("gizlets.featured.invalidRepo"));
-      return apiFetch(`/api/v1/gizlets/${key}/marks/awesome`, {
-        method: "PUT",
-        body: { note: noteInput.trim() || undefined },
-      });
-    },
-    onSuccess: () => {
-      setRepoInput("");
-      setNoteInput("");
-      toast(t("gizlets.featured.toast.added"));
-      void qc.invalidateQueries({ queryKey: ["featured"] });
-      void qc.invalidateQueries({ queryKey: ["gizlets"] });
-    },
-    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.featured.toast.addFailed"), "error"),
-  });
-
-  const removeAwesomeMut = useMutation({
-    mutationFn: (repo: string) => apiFetch(`/api/v1/gizlets/${repo}/marks/awesome`, { method: "DELETE" }),
-    onSuccess: (_res, repo) => {
-      toast(t("gizlets.featured.toast.removed", { repo }));
-      void qc.invalidateQueries({ queryKey: ["featured"] });
-      void qc.invalidateQueries({ queryKey: ["gizlets"] });
-    },
-    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.featured.toast.removeFailed"), "error"),
+    queryFn: () => apiFetch<{ mode: "default"; gizlets: FeaturedGizletItem[] }>("/api/v1/featured"),
   });
 
   if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">{t("gizlets.featured.loading")}</div>;
@@ -735,35 +656,13 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
               {t("gizlets.featured.descPrefix")}
               <code>gizlet.io</code>
               {t("gizlets.featured.descMid1")}
-              <code>awesome</code>
+              <code>listed</code>
               {t("gizlets.featured.descMid2")}
               <code>flame</code>
               {t("gizlets.featured.descSuffix")}
             </CardDescription>
           </div>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center gap-2.5">
-          <Input
-            value={repoInput}
-            onChange={(e) => setRepoInput(e.target.value)}
-            placeholder={t("gizlets.featured.repoPlaceholder")}
-            className="min-w-[240px] flex-1 font-mono"
-          />
-          <Input
-            value={noteInput}
-            onChange={(e) => setNoteInput(e.target.value)}
-            placeholder={t("gizlets.featured.notePlaceholder")}
-            className="min-w-[200px] flex-1"
-          />
-          <Button
-            className="shrink-0"
-            disabled={!repoInput.trim() || addAwesomeMut.isPending}
-            onClick={() => addAwesomeMut.mutate()}
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {t("gizlets.featured.addBtn")}
-          </Button>
-        </CardContent>
       </Card>
 
       <Table>
@@ -774,18 +673,14 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
             <Th>{t("gizlets.featured.col.categoryPlatform")}</Th>
             <Th className="text-right">{t("gizlets.col.flame")}</Th>
             <Th className="text-right">{t("gizlets.featured.col.rankScore")}</Th>
-            <Th>{t("gizlets.featured.col.curatorNote")}</Th>
-            <Th>{t("gizlets.featured.col.featuredSince")}</Th>
-            <Th className="text-right">{t("common.action")}</Th>
+            <Th>{t("gizlets.col.updated")}</Th>
           </tr>
         </thead>
         <tbody>
           {items.length === 0 ? (
             <tr>
-              <Td colSpan={8} className="py-8 text-center text-muted-foreground">
-                {t("gizlets.featured.emptyPrefix")}
-                <code>awesome</code>
-                {t("gizlets.featured.emptySuffix")}
+              <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+                {t("gizlets.featured.empty")}
               </Td>
             </tr>
           ) : (
@@ -812,19 +707,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
                 </Td>
                 <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
                 <Td className="text-right font-mono text-muted-foreground">{g.rank_score.toFixed(1)}</Td>
-                <Td className="max-w-[220px] truncate text-muted-foreground">{g.awesome_note ?? "—"}</Td>
-                <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.featured_at, locale)}</Td>
-                <Td className="text-right">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={removeAwesomeMut.isPending}
-                    onClick={() => removeAwesomeMut.mutate(g.repo)}
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    {t("gizlets.featured.unfeature")}
-                  </Button>
-                </Td>
+                <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.updated_at, locale)}</Td>
               </tr>
             ))
           )}
