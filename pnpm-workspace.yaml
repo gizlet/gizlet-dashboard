@@ -1,0 +1,20 @@
+allowBuilds:
+  "@scarf/scarf": false
+  "@tailwindcss/oxide": true
+  esbuild: true
+  workerd: true
+minimumReleaseAgeExclude:
+  - hono
+  - wrangler
+  - miniflare
+  - workerd
+  - "@cloudflare/*"
+  - "@better-auth/core@1.7.28"
+  - "@better-auth/drizzle-adapter@1.7.28"
+  - "@better-auth/kysely-adapter@1.7.28"
+  - "@better-auth/memory-adapter@1.7.28"
+  - "@better-auth/mongo-adapter@1.7.28"
+  - "@better-auth/prisma-adapter@1.7.28"
+  - "@better-auth/telemetry@1.7.28"
+  - better-auth@1.7.28
+  - "@types/node@26.6.7"
