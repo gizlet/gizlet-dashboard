@@ -13,6 +13,7 @@ import { BlogPage } from "@/pages/BlogPage";
 import { ModerationPage } from "@/pages/ModerationPage";
 import { HandheldsPage } from "@/pages/HandheldsPage";
 import { UsersPage } from "@/pages/UsersPage";
+import { AnalyticsPage } from "@/pages/AnalyticsPage";
 import { OpsPage } from "@/pages/OpsPage";
 
 const queryClient = new QueryClient({
@@ -93,6 +94,10 @@ function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: (
         <Route
           path="/users"
           element={session.abilities.users ? <UsersPage session={session} /> : <Navigate to="/overview" replace />}
+        />
+        <Route
+          path="/analytics"
+          element={session.abilities.analytics ? <AnalyticsPage /> : <Navigate to="/overview" replace />}
         />
         <Route path="/ops" element={<OpsPage session={session} />} />
         <Route path="*" element={<Navigate to="/overview" replace />} />

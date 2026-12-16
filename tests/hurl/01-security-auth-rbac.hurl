@@ -778,4 +778,87 @@ HTTP 200
 [Asserts]
 jsonpath "$.user.roles" count == 0
 
+# --- HTTP Analytics RBAC & API ---
+
+# Session advertises analytics ability only for admins
+GET {{base}}/api/v1/session
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.abilities.analytics" == true
+
+GET {{base}}/api/v1/session
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.abilities.analytics" == false
+
+# Non-admin staff (editor/curator) receive 403 on analytics endpoints
+GET {{base}}/api/v1/analytics/summary
+Cookie: {{curator_cookie}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_admin"
+
+GET {{base}}/api/v1/analytics/geo
+Cookie: {{editor_cookie}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_admin"
+
+# Admin can query summary, agents, geo (with IP drill-down), routes, and overview HTTP summary
+GET {{base}}/api/v1/analytics/summary?range=7d&site=all
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+header "Cache-Control" == "no-store"
+jsonpath "$.configured" == true
+jsonpath "$.totals.requests" == 120
+jsonpath "$.totals.active_handhelds" == 12
+jsonpath "$.totals.desktop_windows" == 6
+jsonpath "$.totals.desktop_macos" == 4
+
+GET {{base}}/api/v1/analytics/agents?range=7d
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.handheld_models[0].device_model" == "R36MAX2 1024x768"
+jsonpath "$.top_user_agents[0].category" == "gizlet_os"
+
+GET {{base}}/api/v1/analytics/geo?range=7d&country=CN&ip=113.87.1.1
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.countries[0].country" == "CN"
+jsonpath "$.ip_detail[0].route_group" == "api.os_latest"
+
+# Invalid IP or country filters are rejected with 400
+GET {{base}}/api/v1/analytics/geo?ip=not-an-ip'OR'1=1
+Cookie: {{admin_cookie}}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+GET {{base}}/api/v1/analytics/geo?country=INVALID
+Cookie: {{admin_cookie}}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+GET {{base}}/api/v1/analytics/routes?range=7d&category=gizlet_os
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.routes[0].route_group" == "api.os_latest"
+jsonpath "$.top_targets[0].target_key" == "github.com/gizlet/overeaten"
+
+GET {{base}}/api/v1/overview?range=7d
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.accounts.active_devices_by_client.os" >= 0
+jsonpath "$.http_activity.configured" == true
+jsonpath "$.http_activity.requests_7d" == 120
+
+
 

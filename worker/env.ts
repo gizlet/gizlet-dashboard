@@ -38,6 +38,14 @@ export interface Env {
   ADMIN_TOKEN?: string;
   /** Comma-separated bootstrap super-admins (`id:<userId>` or verified `email:<address>`). */
   BOOTSTRAP_ADMINS?: string;
+  /** Cloudflare account ID for Workers Analytics Engine SQL API queries. */
+  CF_ACCOUNT_ID?: string;
+  /** Cloudflare API token with Account Analytics: Read permission. */
+  CF_ANALYTICS_TOKEN?: string;
+  /** Analytics Engine dataset written by gizlet.io (defaults to `gizlet_http_v1`). */
+  ANALYTICS_DATASET?: string;
+  /** Local test override for Cloudflare API origin (only honored when DEV_HOST_OVERRIDE === "1"). */
+  CF_ANALYTICS_API?: string;
   /** "1" enables local dev/test bootstrap helpers; production always "0". */
   DEV_HOST_OVERRIDE?: string;
 }

@@ -98,6 +98,7 @@ export interface SessionInfo {
     users: boolean;
     manage_admins: boolean;
     fame: boolean;
+    analytics: boolean;
     ops_health: boolean;
     audit_all: boolean;
   };

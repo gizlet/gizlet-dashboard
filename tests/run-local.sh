@@ -28,6 +28,9 @@ pnpm exec wrangler dev --port "$DEV_PORT" --inspector-port 0 --ip 127.0.0.1 --lo
   --var "GITHUB_API:$FIXTURE" \
   --var "ADMIN_TOKEN:$ADMIN_TOKEN" \
   --var "BOOTSTRAP_ADMINS:id:usr_boot_id,id:usr_boot_pub,email:boot-email@gizlet.test,email:unverified-boot@gizlet.test" \
+  --var "CF_ACCOUNT_ID:fixture-acc" \
+  --var "CF_ANALYTICS_TOKEN:fixture-token" \
+  --var "CF_ANALYTICS_API:$FIXTURE" \
   --var "BETTER_AUTH_SECRET:$BETTER_AUTH_SECRET" \
   >"$STATE/dev.log" 2>&1 &
 worker_job=$!

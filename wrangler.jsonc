@@ -55,6 +55,8 @@
     "GITHUB_API": "https://api.github.com",
     "GITHUB_APP_CLIENT_ID": "Iv23liesfsX4BHK81hC5",
     "BOOTSTRAP_ADMINS": "id:db4XofOCGD8kAKaW8KL3zNfAyVOa6aeK",
+    "CF_ACCOUNT_ID": "19c604061338bbbcbb3ac93646f944d7",
+    "ANALYTICS_DATASET": "gizlet_http_v1",
     "DEV_HOST_OVERRIDE": "0"
   },
   "observability": { "enabled": true }

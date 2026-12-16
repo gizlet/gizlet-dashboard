@@ -36,6 +36,7 @@ sessionRoutes.get("/api/v1/session", (c) =>
           users: isAdmin,
           manage_admins: canManageAdmins,
           fame: isAdmin,
+          analytics: isAdmin,
           ops_health: isAdmin,
           audit_all: isAdmin,
         },

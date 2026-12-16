@@ -23,7 +23,18 @@ interface OverviewResponse {
     total_downloads: number;
     awaiting_review: number;
   } | null;
-  accounts: { users: number; active_devices: number; cloud_profiles: number } | null;
+  accounts: {
+    users: number;
+    active_devices: number;
+    active_devices_by_client?: { os: number; desktop: number; publish: number; other: number };
+    cloud_profiles: number;
+  } | null;
+  http_activity?: {
+    configured: boolean;
+    requests_7d: number;
+    unique_ips_7d: number;
+    active_handhelds_7d: number;
+  } | null;
   blog: {
     total: number;
     published: number;
@@ -159,7 +170,34 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
               </div>
               <div className="tnum mt-2 text-2xl font-bold tracking-tight">{data.accounts.users.toLocaleString()}</div>
               <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
-                {t("overview.kpi.cloudProfiles", { n: data.accounts.cloud_profiles })}
+                {data.accounts.active_devices_by_client
+                  ? t("overview.kpi.devicesBreakdown", {
+                      os: data.accounts.active_devices_by_client.os,
+                      desktop: data.accounts.active_devices_by_client.desktop,
+                      publish: data.accounts.active_devices_by_client.publish,
+                    })
+                  : t("overview.kpi.cloudProfiles", { n: data.accounts.cloud_profiles })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
+        {data?.http_activity && data.http_activity.configured && (
+          <Card
+            className="cursor-pointer transition-colors hover:border-foreground/30"
+            onClick={() => navigate("/analytics")}
+          >
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span className="truncate">{t("overview.kpi.httpActivity")}</span>
+                <Badge variant="success" className="shrink-0">
+                  {t("overview.kpi.httpHandhelds", { n: data.http_activity.active_handhelds_7d })}
+                </Badge>
+              </div>
+              <div className="tnum mt-2 text-2xl font-bold tracking-tight">
+                {data.http_activity.requests_7d.toLocaleString()}
+              </div>
+              <div className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                {t("overview.kpi.httpSub", { ips: data.http_activity.unique_ips_7d.toLocaleString() })}
               </div>
             </CardContent>
           </Card>
