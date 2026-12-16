@@ -79,7 +79,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
         : Promise.resolve([]),
       canGizlets
         ? c.env.DB.prepare(
-            `SELECT g.repo, g.name, g.owner, g.kind, g.platform, g.version, g.latest_tag, g.updated_at,
+            `SELECT g.repo, g.name, g.names, g.owner, g.kind, g.platform, g.version, g.latest_tag, g.updated_at,
                     r.warnings AS release_warnings
                FROM gizlets g
                JOIN releases r ON r.repo = g.repo AND r.tag = g.latest_tag AND r.status = 'ready'
@@ -90,6 +90,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             .all<{
               repo: string;
               name: string;
+              names: string;
               owner: string;
               kind: string;
               platform: string | null;
@@ -230,6 +231,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
         awaiting: awaitingRows.map((r) => ({
           repo: r.repo,
           name: r.name,
+          names: parseJson<Record<string, string>>(r.names, {}),
           owner: r.owner,
           kind: r.kind,
           platform: r.platform,

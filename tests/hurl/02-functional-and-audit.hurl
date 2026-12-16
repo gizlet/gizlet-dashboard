@@ -23,6 +23,7 @@ HTTP 200
 jsonpath "$.gizlets.total" >= 4
 jsonpath "$.blog.total" >= 1
 jsonpath "$.probes" count >= 1
+jsonpath "$.awaiting[0].names['zh-CN']" == "口袋像素合成器"
 
 # 2. Gizlets, Marks, Visibility, Operator Notes & Store Featured
 GET {{base}}/api/v1/gizlets?q=overeaten
@@ -30,12 +31,28 @@ Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
 jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
+jsonpath "$.gizlets[0].names['zh-CN']" == "自助大胃王"
+
+# Searching by localized Chinese name matches values in g.names without matching locale keys
+GET {{base}}/api/v1/gizlets?q=%E5%A4%A7%E8%83%83%E7%8E%8B
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 1
+jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
+
+GET {{base}}/api/v1/gizlets?q=zh-CN
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 0
 
 GET {{base}}/api/v1/gizlets/github.com/gizlet/overeaten
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
 jsonpath "$.gizlet.name" == "Overeaten"
+jsonpath "$.gizlet.names['zh-CN']" == "自助大胃王"
 jsonpath "$.releases" count >= 1
 
 POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/visibility
@@ -76,6 +93,7 @@ HTTP 200
 jsonpath "$.mode" == "default"
 jsonpath "$.gizlets" count == 2
 jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
+jsonpath "$.gizlets[0].names['zh-CN']" == "自助大胃王"
 jsonpath "$.gizlets[1].repo" == "gizlet.io/kuro/pixel-synth"
 jsonpath "$.gizlets[0].rank_score" > 0
 

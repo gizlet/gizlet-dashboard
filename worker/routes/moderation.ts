@@ -13,7 +13,7 @@ import {
 } from "../lib/dmca.ts";
 import { logEvent } from "../lib/fame.ts";
 import { parseRepoAddress } from "../lib/repo.ts";
-import { setVisibility, type GizletRow } from "../lib/registry.ts";
+import { parseJson, setVisibility, type GizletRow } from "../lib/registry.ts";
 
 export const moderationRoutes = new Hono<{ Bindings: Env }>();
 
@@ -209,14 +209,14 @@ moderationRoutes.get("/api/v1/comments", (c) =>
 
     const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const { results } = await c.env.DB.prepare(
-      `SELECT c.*, g.name AS gizlet_name
+      `SELECT c.*, g.name AS gizlet_name, g.names AS gizlet_names
          FROM comments c LEFT JOIN gizlets g ON g.repo = c.repo
         ${filter}
         ORDER BY c.id DESC
         LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
     )
       .bind(...binds)
-      .all<CommentRow & { gizlet_name: string | null }>();
+      .all<CommentRow & { gizlet_name: string | null; gizlet_names: string | null }>();
 
     const more = results.length > limit;
     return c.json(
@@ -225,6 +225,7 @@ moderationRoutes.get("/api/v1/comments", (c) =>
           id: row.id,
           repo: row.repo,
           gizlet_name: row.gizlet_name,
+          gizlet_names: parseJson<Record<string, string>>(row.gizlet_names, {}),
           parent_id: row.parent_id,
           user_id: row.user_id,
           author_name: row.author_name,

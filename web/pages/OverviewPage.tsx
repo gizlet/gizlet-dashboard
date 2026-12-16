@@ -46,6 +46,7 @@ interface OverviewResponse {
   awaiting: {
     repo: string;
     name: string;
+    names?: Record<string, string>;
     owner: string;
     kind: string;
     platform: string | null;
@@ -67,7 +68,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { locale, t, tEnum } = useI18n();
+  const { locale, t, tEnum, localizedName } = useI18n();
 
   const { data, isLoading } = useQuery({
     queryKey: ["overview", range],
@@ -407,7 +408,7 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                     {(data?.awaiting ?? []).map((g) => (
                       <tr key={g.repo} className="hover:bg-muted/60">
                         <Td>
-                          <div className="font-medium">{g.name}</div>
+                          <div className="font-medium">{localizedName(g.names, g.name)}</div>
                           <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
                         </Td>
                         <Td>

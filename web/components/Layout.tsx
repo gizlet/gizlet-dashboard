@@ -95,7 +95,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
   const location = useLocation();
   const navigate = useNavigate();
   const { toast } = useToast();
-  const { locale, t, tEnum } = useI18n();
+  const { locale, t, tEnum, localizedName } = useI18n();
 
   React.useEffect(() => {
     setMobileNavOpen(false);
@@ -117,7 +117,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
   const { data: gizletSearch } = useQuery({
     queryKey: ["cmd-gizlets", cmdQuery],
     queryFn: () =>
-      apiFetch<{ gizlets: { repo: string; name: string; visibility: string }[] }>(
+      apiFetch<{ gizlets: { repo: string; name: string; names?: Record<string, string>; visibility: string }[] }>(
         `/api/v1/gizlets?q=${encodeURIComponent(cmdQuery)}&limit=8`,
       ),
     enabled: cmdOpen && session.abilities.gizlets,
@@ -448,7 +448,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
                     }}
                     className="flex w-full cursor-pointer items-center justify-between rounded-md px-2.5 py-2 text-xs hover:bg-accent"
                   >
-                    <span className="truncate font-medium">{g.name}</span>
+                    <span className="truncate font-medium">{localizedName(g.names, g.name)}</span>
                     <span className="ml-2 truncate font-mono text-[11px] text-muted-foreground">{g.repo}</span>
                   </button>
                 ))}

@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/toast";
 interface ReleaseItem {
   repo: string;
   gizlet_name: string | null;
+  gizlet_names?: Record<string, string>;
   tag: string;
   version: string;
   status: "pending" | "mirroring" | "checking" | "ready" | "failed";

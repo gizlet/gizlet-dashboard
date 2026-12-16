@@ -45,14 +45,14 @@ releaseRoutes.get("/api/v1/releases", (c) =>
     const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const now = Date.now();
     const { results } = await c.env.DB.prepare(
-      `SELECT r.*, g.name AS gizlet_name
+      `SELECT r.*, g.name AS gizlet_name, g.names AS gizlet_names
          FROM releases r LEFT JOIN gizlets g ON g.repo = r.repo
         ${filter}
         ORDER BY r.updated_at DESC
         LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
     )
       .bind(...binds)
-      .all<ReleaseRow & { gizlet_name: string | null }>();
+      .all<ReleaseRow & { gizlet_name: string | null; gizlet_names: string | null }>();
 
     const more = results.length > limit;
     return c.json(
@@ -60,6 +60,7 @@ releaseRoutes.get("/api/v1/releases", (c) =>
         releases: results.slice(0, limit).map((r) => ({
           repo: r.repo,
           gizlet_name: r.gizlet_name,
+          gizlet_names: parseJson<Record<string, string>>(r.gizlet_names, {}),
           tag: r.tag,
           version: r.version,
           status: r.status,

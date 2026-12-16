@@ -212,13 +212,45 @@ test.describe("Gizlet Dashboard E2E", () => {
 
     await page.goto("/overview");
     await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
+    await expect(page.getByText("口袋像素合成器")).toBeVisible();
     await expect(page.getByRole("button", { name: "应用与商店精选", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "博客管理", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "用户、角色与声望", exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "应用与商店精选", exact: true }).click();
     await expect(page.getByRole("heading", { name: "应用与商店精选" })).toBeVisible();
+    await expect(page.getByText("自助大胃王")).toBeVisible();
+    await expect(page.getByText("GBA 伴侣")).toBeVisible();
+    await expect(page.getByText("Godot 4 Runtime")).toBeVisible();
+
+    // Inspector header uses localized name in Chinese
+    await page.getByText("自助大胃王").first().click();
+    await expect(page.getByRole("heading", { name: "自助大胃王" })).toBeVisible();
+    await page.getByRole("button", { name: "关闭" }).click();
+
+    // Searching by Chinese localized name filters the gizlet list
+    const searchInput = page.getByPlaceholder("搜索仓库、名称、作者、app_id…");
+    await searchInput.fill("大胃王");
+    await expect(page.getByText("自助大胃王")).toBeVisible();
+    await expect(page.getByText("GBA 伴侣")).toHaveCount(0);
+    await searchInput.fill("");
+
+    // Store Featured tab also displays localized Chinese app names
     await expect(page.getByRole("tab", { name: "商店精选" })).toBeVisible();
+    await page.getByRole("tab", { name: "商店精选" }).click();
+    await expect(page.getByText("自助大胃王")).toBeVisible();
+
+    // Command palette (⌘K) displays localized Chinese app names
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+    await page.getByPlaceholder("跳转到页面或搜索 Gizlet 应用…").fill("大胃王");
+    await expect(page.getByRole("button", { name: /自助大胃王/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    // Switching back to EN updates app names back to English live
+    await page.getByRole("button", { name: "EN", exact: true }).click();
+    await expect(page.getByText("Overeaten", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByText("自助大胃王", { exact: true })).toBeVisible();
 
     await page.getByRole("button", { name: "博客管理", exact: true }).click();
     await expect(page.getByRole("heading", { name: "博客内容管理" })).toBeVisible();
