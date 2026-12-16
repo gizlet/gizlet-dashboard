@@ -3,6 +3,7 @@ import type { Env } from "../env.ts";
 import { withStaff } from "../auth.ts";
 import { hasRole } from "../lib/roles.ts";
 import { postJson, listPosts } from "../lib/blog.ts";
+import { queryOverviewHttpSummary } from "../lib/analytics.ts";
 import { parseJson } from "../lib/registry.ts";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
@@ -32,7 +33,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
     const canBlog = hasRole(actor.roles, "editor");
     const isAdmin = actor.roles.includes("admin");
 
-    const [gizletCounts, awaitingTotalRow, trendRows, awaitingRows, blogRows, probeRows, pgStats] = await Promise.all([
+    const [gizletCounts, awaitingTotalRow, trendRows, awaitingRows, blogRows, probeRows, pgStats, httpSummary] = await Promise.all([
       canGizlets
         ? c.env.DB.prepare(
             `SELECT
@@ -119,20 +120,45 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             .query<{
               users: string;
               active_devices: string;
+              active_os_devices: string;
+              active_desktop_devices: string;
+              active_publish_devices: string;
               cloud_profiles: string;
             }>(
               `SELECT
                  (SELECT count(*) FROM "user") AS users,
                  (SELECT count(*) FROM "session" WHERE "clientId" IS NOT NULL AND "updatedAt" >= now() - interval '30 days') AS active_devices,
+                 (SELECT count(*) FROM "session" WHERE "clientId" = 'gizlet-os' AND "updatedAt" >= now() - interval '30 days') AS active_os_devices,
+                 (SELECT count(*) FROM "session" WHERE "clientId" = 'gizlet-desktop' AND "updatedAt" >= now() - interval '30 days') AS active_desktop_devices,
+                 (SELECT count(*) FROM "session" WHERE "clientId" = 'gizlet-publish' AND "updatedAt" >= now() - interval '30 days') AS active_publish_devices,
                  (SELECT count(*) FROM cloud_profile WHERE "deletedAt" IS NULL) AS cloud_profiles`,
             )
-            .then((r) => ({
-              users: Number(r.rows[0]?.users ?? 0),
-              active_devices: Number(r.rows[0]?.active_devices ?? 0),
-              cloud_profiles: Number(r.rows[0]?.cloud_profiles ?? 0),
+            .then((r) => {
+              const row = r.rows[0];
+              const total = Number(row?.active_devices ?? 0);
+              const os = Number(row?.active_os_devices ?? 0);
+              const desktop = Number(row?.active_desktop_devices ?? 0);
+              const publish = Number(row?.active_publish_devices ?? 0);
+              return {
+                users: Number(row?.users ?? 0),
+                active_devices: total,
+                active_devices_by_client: {
+                  os,
+                  desktop,
+                  publish,
+                  other: Math.max(0, total - os - desktop - publish),
+                },
+                cloud_profiles: Number(row?.cloud_profiles ?? 0),
+              };
+            })
+            .catch(() => ({
+              users: 0,
+              active_devices: 0,
+              active_devices_by_client: { os: 0, desktop: 0, publish: 0, other: 0 },
+              cloud_profiles: 0,
             }))
-            .catch(() => ({ users: 0, active_devices: 0, cloud_profiles: 0 }))
         : Promise.resolve(null),
+      isAdmin ? queryOverviewHttpSummary(c.env).catch(() => null) : Promise.resolve(null),
     ]);
 
     // Build continuous daily series for chart
@@ -198,6 +224,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             }
           : null,
         accounts: pgStats,
+        http_activity: httpSummary,
         blog: blogSummary,
         trend,
         awaiting: awaitingRows.map((r) => ({

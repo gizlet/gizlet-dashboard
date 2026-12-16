@@ -13,6 +13,7 @@ import { handheldRoutes } from "./routes/handhelds.ts";
 import { userRoutes } from "./routes/users.ts";
 import { fameRoutes } from "./routes/fame.ts";
 import { opsRoutes } from "./routes/ops.ts";
+import { analyticsRoutes } from "./routes/analytics.ts";
 import { devRoutes } from "./routes/dev.ts";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -91,6 +92,7 @@ app.route("/", handheldRoutes);
 app.route("/", userRoutes);
 app.route("/", fameRoutes);
 app.route("/", opsRoutes);
+app.route("/", analyticsRoutes);
 app.route("/", devRoutes);
 
 app.all("/api/*", (c) => apiError(c, 404, "not_found", "API route not found"));
