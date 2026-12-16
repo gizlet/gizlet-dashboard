@@ -3,7 +3,17 @@ import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
 import { LINK_MAX, LINK_MIN } from "../lib/links.ts";
-import { findStaffUser, GRANTABLE, isRole, orderRoles, setRole, staffMembers, type Role } from "../lib/roles.ts";
+import {
+  effectiveRoles,
+  findStaffUser,
+  isBootstrapAdmin,
+  isRole,
+  orderRoles,
+  parseBootstrapAdmins,
+  setRole,
+  staffMembers,
+  type Role,
+} from "../lib/roles.ts";
 
 export const userRoutes = new Hono<{ Bindings: Env }>();
 
@@ -67,33 +77,45 @@ userRoutes.get("/api/v1/users", (c) =>
          FROM "user" u
         ${filter}
         ORDER BY u.id ASC
-        LIMIT ${limitParam}`,
+        LIMIT ${limitParam}
+        FOR SHARE OF u`,
       params,
     );
 
+    const bootstrapCfg = parseBootstrapAdmins(c.env.BOOTSTRAP_ADMINS);
     const more = rows.length > limit;
     const page = rows.slice(0, limit);
     return c.json(
       {
-        users: page.map((u) => ({
-          id: u.id,
-          name: u.name,
-          email: u.email,
-          email_verified: Boolean(u.emailVerified),
-          image: u.image,
-          handle: u.handle,
-          github_login: u.githubLogin,
-          x_login: u.xLogin,
-          discord_username: u.discordUsername,
-          link_min_length: u.linkMinLength ?? 6,
-          roles: orderRoles(u.roles ?? []),
-          providers: u.providers ?? [],
-          device_count: Number(u.device_count ?? 0),
-          api_key_count: Number(u.api_key_count ?? 0),
-          cloud_profiles: Number(u.cloud_profiles ?? 0),
-          cloud_bytes: Number(u.cloud_bytes ?? 0),
-          created_at: new Date(u.createdAt).toISOString(),
-        })),
+        users: page.map((u) => {
+          const emailVerified = u.emailVerified === true;
+          const dbRoles = orderRoles(u.roles ?? []);
+          const bootstrap = isBootstrapAdmin(
+            { id: u.id, email: u.email, emailVerified },
+            bootstrapCfg,
+          );
+          return {
+            id: u.id,
+            name: u.name,
+            email: u.email,
+            email_verified: emailVerified,
+            image: u.image,
+            handle: u.handle,
+            github_login: u.githubLogin,
+            x_login: u.xLogin,
+            discord_username: u.discordUsername,
+            link_min_length: u.linkMinLength ?? 6,
+            roles: effectiveRoles(dbRoles, bootstrap),
+            db_roles: dbRoles,
+            is_bootstrap_admin: bootstrap,
+            providers: u.providers ?? [],
+            device_count: Number(u.device_count ?? 0),
+            api_key_count: Number(u.api_key_count ?? 0),
+            cloud_profiles: Number(u.cloud_profiles ?? 0),
+            cloud_bytes: Number(u.cloud_bytes ?? 0),
+            created_at: new Date(u.createdAt).toISOString(),
+          };
+        }),
         next_cursor: more ? page[page.length - 1]!.id : null,
       },
       200,
@@ -139,7 +161,7 @@ userRoutes.put("/api/v1/users/:id/link-min-length", (c) =>
 
 userRoutes.get("/api/v1/staff/members", (c) =>
   withStaff(c, { role: "admin" }, async (_actor, pool) => {
-    const members = await staffMembers(pool);
+    const members = await staffMembers(pool, c.env.BOOTSTRAP_ADMINS);
     return c.json({ members }, 200, { "cache-control": "no-store" });
   }),
 );
@@ -148,18 +170,45 @@ const webRoleHandler = (granted: boolean) => (c: Parameters<typeof withStaff>[0]
   withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor, pool) => {
     const userId = (c.req.param("id") ?? "").trim();
     const role = (c.req.param("role") ?? "").trim();
-    if (!(GRANTABLE as readonly string[]).includes(role)) {
-      return apiError(c, 400, "bad_request", "role must be editor or curator (admin role is managed via pnpm role / ADMIN_TOKEN)");
-    }
-    const existing = await findStaffUser(pool, userId);
-    if (!existing || existing.user_id !== userId) {
-      return apiError(c, 404, "no_user", "no such user");
-    }
-    if (existing.roles.includes("admin")) {
-      return apiError(c, 409, "is_admin", "admins are managed with the operator ADMIN_TOKEN");
+    if (!isRole(role)) {
+      return apiError(c, 400, "bad_request", "role must be admin, editor, or curator");
     }
 
-    const updated = await setRole(pool, userId, role as Role, granted, actor.userId);
+    if (role === "admin") {
+      if (!actor.isBootstrapAdmin && actor.actorType !== "admin_token") {
+        return apiError(
+          c,
+          403,
+          "bootstrap_admin_required",
+          "only bootstrap admins or operator ADMIN_TOKEN can grant or revoke the admin role",
+        );
+      }
+      const existing = await findStaffUser(pool, userId, c.env.BOOTSTRAP_ADMINS);
+      if (!existing || existing.user_id !== userId) {
+        return apiError(c, 404, "no_user", "no such user");
+      }
+      if (existing.is_bootstrap_admin) {
+        return apiError(
+          c,
+          409,
+          "protected_bootstrap_admin",
+          "bootstrap admins configured in BOOTSTRAP_ADMINS cannot be modified via API",
+        );
+      }
+      if (!granted && actor.userId && actor.userId === userId) {
+        return apiError(c, 409, "cannot_revoke_self", "cannot revoke your own admin role");
+      }
+    } else {
+      const existing = await findStaffUser(pool, userId, c.env.BOOTSTRAP_ADMINS);
+      if (!existing || existing.user_id !== userId) {
+        return apiError(c, 404, "no_user", "no such user");
+      }
+      if (existing.roles.includes("admin")) {
+        return apiError(c, 409, "is_admin", "admin already implies editor and curator roles");
+      }
+    }
+
+    const updated = await setRole(pool, userId, role, granted, actor.userId, c.env.BOOTSTRAP_ADMINS);
     if (!updated) return apiError(c, 404, "no_user", "no such user");
 
     await writeAudit(c.env, c.req.raw, actor, {
@@ -185,7 +234,19 @@ const adminTokenRoleHandler = (granted: boolean) => (c: Parameters<typeof withSt
     if (!isRole(role)) {
       return apiError(c, 400, "bad_request", "role must be admin, editor, or curator");
     }
-    const updated = await setRole(pool, userId, role, granted, null);
+    const existing = await findStaffUser(pool, userId, c.env.BOOTSTRAP_ADMINS);
+    if (!existing || existing.user_id !== userId) {
+      return apiError(c, 404, "not_found", "no such user");
+    }
+    if (role === "admin" && existing.is_bootstrap_admin) {
+      return apiError(
+        c,
+        409,
+        "protected_bootstrap_admin",
+        "bootstrap admins configured in BOOTSTRAP_ADMINS cannot be modified via API",
+      );
+    }
+    const updated = await setRole(pool, userId, role, granted, null, c.env.BOOTSTRAP_ADMINS);
     if (!updated) return apiError(c, 404, "not_found", "no such user");
 
     await writeAudit(c.env, c.req.raw, actor, {

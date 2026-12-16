@@ -22,6 +22,8 @@ pnpm test:e2e
 
 ## Managing Roles
 
+Configure permanent super-admins via `vars.BOOTSTRAP_ADMINS` in `wrangler.jsonc` (comma-separated `id:<userId>` or verified `email:<address>`, optionally overridden via the `BOOTSTRAP_ADMINS` GitHub repository variable on deploy). Bootstrap admins can grant and revoke database `admin`, `editor`, and `curator` roles from `/users`, while `pnpm role` remains available for CLI automation:
+
 ```bash
 pnpm role <user-id> admin|editor|curator [revoke]
 ```

@@ -167,10 +167,13 @@ jobs:
       - name: Deploy Worker
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+          BOOTSTRAP_ADMINS: ${{ vars.BOOTSTRAP_ADMINS }}
         run: |
           secrets="$RUNNER_TEMP/worker-secrets.json"
           trap 'rm -f "$secrets"' EXIT
           (umask 077 && sops decrypt --output-type json secrets/worker.enc.yaml > "$secrets")
-          pnpm exec wrangler deploy --minify --secrets-file "$secrets"
+          vars=()
+          if [[ -n "$BOOTSTRAP_ADMINS" ]]; then vars+=(--var "BOOTSTRAP_ADMINS:$BOOTSTRAP_ADMINS"); fi
+          pnpm exec wrangler deploy --minify --secrets-file "$secrets" "${vars[@]}"
       - name: Smoke test production
         run: hurl --test --retry 10 --retry-interval 3000 --variable "run=$(date +%s)" tests/prod/*.hurl

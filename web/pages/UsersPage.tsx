@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CalendarPlus, Lock, Play } from "lucide-react";
-import { apiFetch, type Role } from "@/lib/api";
+import { CalendarPlus, Lock, Play, ShieldCheck } from "lucide-react";
+import { apiFetch, type Role, type SessionInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +36,8 @@ interface UserItem {
   discord_username: string | null;
   link_min_length: number;
   roles: Role[];
+  db_roles: Role[];
+  is_bootstrap_admin: boolean;
   providers: string[];
   device_count: number;
   api_key_count: number;
@@ -49,7 +51,10 @@ interface StaffMember {
   name: string;
   email: string;
   handle: string | null;
+  github_login: string | null;
   roles: Role[];
+  db_roles: Role[];
+  is_bootstrap_admin: boolean;
 }
 
 interface SeasonItem {
@@ -86,10 +91,12 @@ interface FameEventItem {
   gizlet_points: number;
 }
 
-export function UsersPage() {
+export function UsersPage({ session }: { session: SessionInfo }) {
   const [tab, setTab] = React.useState<"users" | "fame">("users");
   const [q, setQ] = React.useState("");
   const [minLenDrafts, setMinLenDrafts] = React.useState<Record<string, string>>({});
+  const [pendingAdminChange, setPendingAdminChange] = React.useState<{ user: UserItem; grant: boolean } | null>(null);
+  const canManageAdmins = session.abilities.manage_admins;
 
   // Fame state
   const [eventRepo, setEventRepo] = React.useState("");
@@ -138,7 +145,7 @@ export function UsersPage() {
   });
 
   const roleMut = useMutation({
-    mutationFn: ({ userId, role, grant }: { userId: string; role: "editor" | "curator"; grant: boolean }) =>
+    mutationFn: ({ userId, role, grant }: { userId: string; role: Role; grant: boolean }) =>
       apiFetch(`/api/v1/staff/members/${encodeURIComponent(userId)}/roles/${role}`, {
         method: grant ? "PUT" : "DELETE",
       }),
@@ -146,6 +153,7 @@ export function UsersPage() {
       toast(t(vars.grant ? "users.toast.granted" : "users.toast.revoked", { role: tEnum("role", vars.role) }));
       void qc.invalidateQueries({ queryKey: ["users"] });
       void qc.invalidateQueries({ queryKey: ["staff-members"] });
+      void qc.invalidateQueries({ queryKey: ["session"] });
     },
     onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.roleFailed"), "error"),
   });
@@ -216,6 +224,8 @@ export function UsersPage() {
           {t("users.subtitleMid2")}
           <code>admin</code>
           {t("users.subtitleMid3")}
+          <code>BOOTSTRAP_ADMINS</code>
+          {t("users.subtitleMid4")}
           <code>pnpm role</code>
           {t("users.subtitleSuffix")}
         </p>
@@ -228,6 +238,39 @@ export function UsersPage() {
         </TabsList>
 
         <TabsContent value="users" className="flex flex-col gap-4">
+          <div
+            className={
+              canManageAdmins
+                ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300"
+                : "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 bg-blue-50/70 px-3.5 py-2.5 text-xs text-blue-900 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-300"
+            }
+          >
+            <div className="flex min-w-0 items-start gap-2">
+              {canManageAdmins ? (
+                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              )}
+              <div className="min-w-0 leading-relaxed">
+                <span className="font-semibold">
+                  {t(canManageAdmins ? "users.mode.bootstrapTitle" : "users.mode.dbAdminTitle")}
+                </span>
+                <span className="mx-1.5 opacity-60">·</span>
+                <span>{t(canManageAdmins ? "users.mode.bootstrapDesc" : "users.mode.dbAdminDesc")}</span>
+              </div>
+            </div>
+            <Badge variant={canManageAdmins ? "warning" : "info"} className="shrink-0">
+              {canManageAdmins ? (
+                <>
+                  <Lock className="h-2.5 w-2.5" />
+                  {t("users.badge.configAdmin")}
+                </>
+              ) : (
+                t("users.badge.dbAdmin")
+              )}
+            </Badge>
+          </div>
+
           {staffData && staffData.members.length > 0 && (
             <Card>
               <CardHeader>
@@ -245,11 +288,19 @@ export function UsersPage() {
                     <span className="font-semibold">{m.name}</span>
                     <span className="break-all font-mono text-[11px] text-muted-foreground">{m.email}</span>
                     <div className="flex flex-wrap gap-1">
-                      {m.roles.map((r) => (
-                        <Badge key={r} variant={r === "admin" ? "destructive" : r === "curator" ? "warning" : "info"}>
-                          {tEnum("role", r)}
+                      {m.is_bootstrap_admin && (
+                        <Badge variant="warning" title={t("users.admin.configLockedTitle")}>
+                          <Lock className="h-2.5 w-2.5" />
+                          {t("users.badge.configAdmin")}
                         </Badge>
-                      ))}
+                      )}
+                      {m.roles
+                        .filter((r) => !(m.is_bootstrap_admin && r === "admin"))
+                        .map((r) => (
+                          <Badge key={r} variant={r === "admin" ? "destructive" : r === "curator" ? "warning" : "info"}>
+                            {r === "admin" ? t("users.badge.dbAdmin") : tEnum("role", r)}
+                          </Badge>
+                        ))}
                     </div>
                   </div>
                 ))}
@@ -274,19 +325,20 @@ export function UsersPage() {
                 <Th>{t("users.col.linkMinLen")}</Th>
                 <Th>{t("users.col.editor")}</Th>
                 <Th>{t("users.col.curator")}</Th>
+                <Th>{t("users.col.admin")}</Th>
                 <Th>{t("users.col.privilege")}</Th>
               </tr>
             </thead>
             <tbody>
               {loadingUsers ? (
                 <tr>
-                  <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+                  <Td colSpan={7} className="py-8 text-center text-muted-foreground">
                     {t("users.loading")}
                   </Td>
                 </tr>
               ) : (usersData?.users ?? []).length === 0 ? (
                 <tr>
-                  <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+                  <Td colSpan={7} className="py-8 text-center text-muted-foreground">
                     {t("users.empty")}
                   </Td>
                 </tr>
@@ -295,6 +347,7 @@ export function UsersPage() {
                   const isAdmin = u.roles.includes("admin");
                   const isEditor = u.roles.includes("editor");
                   const isCurator = u.roles.includes("curator");
+                  const isSelfAdmin = isAdmin && session.user?.id === u.id;
                   const minLenVal = minLenDrafts[u.id] ?? String(u.link_min_length);
                   return (
                     <tr key={u.id} className="hover:bg-muted/40">
@@ -341,6 +394,7 @@ export function UsersPage() {
                           checked={isEditor}
                           disabled={isAdmin || roleMut.isPending}
                           aria-label={t("users.toggleEditorAria", { email: u.email })}
+                          title={isAdmin ? t("users.admin.impliesAll") : undefined}
                           onCheckedChange={(checked) => roleMut.mutate({ userId: u.id, role: "editor", grant: checked })}
                         />
                       </Td>
@@ -349,19 +403,39 @@ export function UsersPage() {
                           checked={isCurator}
                           disabled={isAdmin || roleMut.isPending}
                           aria-label={t("users.toggleCuratorAria", { email: u.email })}
+                          title={isAdmin ? t("users.admin.impliesAll") : undefined}
                           onCheckedChange={(checked) => roleMut.mutate({ userId: u.id, role: "curator", grant: checked })}
                         />
                       </Td>
                       <Td>
-                        {isAdmin ? (
-                          <Badge variant="destructive">
+                        {u.is_bootstrap_admin ? (
+                          <Badge variant="warning" title={t("users.admin.configLockedTitle")}>
                             <Lock className="h-2.5 w-2.5" />
-                            {t("common.adminCli")}
+                            {t("users.badge.configLocked")}
                           </Badge>
+                        ) : (
+                          <Switch
+                            checked={isAdmin}
+                            disabled={!canManageAdmins || isSelfAdmin || roleMut.isPending}
+                            aria-label={t("users.toggleAdminAria", { email: u.email })}
+                            title={!canManageAdmins ? t("users.admin.onlyBootstrapHint") : undefined}
+                            className="data-[state=checked]:border-destructive data-[state=checked]:bg-destructive"
+                            onCheckedChange={(checked) => setPendingAdminChange({ user: u, grant: checked })}
+                          />
+                        )}
+                      </Td>
+                      <Td>
+                        {u.is_bootstrap_admin ? (
+                          <Badge variant="warning" title={t("users.admin.configLockedTitle")}>
+                            <Lock className="h-2.5 w-2.5" />
+                            {t("users.badge.configAdmin")}
+                          </Badge>
+                        ) : isAdmin ? (
+                          <Badge variant="destructive">{t("users.badge.dbAdmin")}</Badge>
                         ) : u.roles.length > 0 ? (
-                          <div className="flex gap-1">
+                          <div className="flex flex-wrap gap-1">
                             {u.roles.map((r) => (
-                              <Badge key={r} variant="info">
+                              <Badge key={r} variant={r === "curator" ? "warning" : "info"}>
                                 {tEnum("role", r)}
                               </Badge>
                             ))}
@@ -499,6 +573,53 @@ export function UsersPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <Dialog
+        open={pendingAdminChange !== null}
+        onOpenChange={(open) => {
+          if (!open && !roleMut.isPending) setPendingAdminChange(null);
+        }}
+      >
+        <DialogContent>
+          {pendingAdminChange && (
+            <>
+              <DialogTitle>
+                {t(
+                  pendingAdminChange.grant ? "users.confirmAdmin.grantTitle" : "users.confirmAdmin.revokeTitle",
+                  { name: pendingAdminChange.user.name },
+                )}
+              </DialogTitle>
+              <DialogDescription>
+                {t(
+                  pendingAdminChange.grant ? "users.confirmAdmin.grantDesc" : "users.confirmAdmin.revokeDesc",
+                  { email: pendingAdminChange.user.email },
+                )}
+              </DialogDescription>
+              <div className="mt-4 flex justify-end gap-2">
+                <Button
+                  variant="outline"
+                  disabled={roleMut.isPending}
+                  onClick={() => setPendingAdminChange(null)}
+                >
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  variant={pendingAdminChange.grant ? "default" : "destructive"}
+                  disabled={roleMut.isPending}
+                  onClick={() =>
+                    roleMut.mutate(
+                      { userId: pendingAdminChange.user.id, role: "admin", grant: pendingAdminChange.grant },
+                      { onSettled: () => setPendingAdminChange(null) },
+                    )
+                  }
+                >
+                  {t(pendingAdminChange.grant ? "users.confirmAdmin.grantBtn" : "users.confirmAdmin.revokeBtn")}
+                </Button>
+              </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={scheduleOpen} onOpenChange={setScheduleOpen}>
         <DialogContent>

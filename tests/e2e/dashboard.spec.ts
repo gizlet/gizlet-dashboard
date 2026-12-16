@@ -268,6 +268,7 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.setViewportSize({ width: 1360, height: 900 });
     await page.goto("/overview?lang=zh-CN");
     await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
+    await expect(page.locator("div.rounded-lg.border table").first()).toBeVisible();
 
     const desktopMetrics = await page.evaluate(() => {
       const aside = document.querySelector("aside");
@@ -315,5 +316,72 @@ test.describe("Gizlet Dashboard E2E", () => {
     await expect(page.getByRole("button", { name: "应用与商店精选", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "应用与商店精选", exact: true }).click();
     await expect(page).toHaveURL(/\/gizlets/);
+  });
+
+  test("bootstrap admin manages DB admins with confirmation modal while DB admin sees locked admin switches", async ({
+    page,
+    request,
+    browser,
+  }) => {
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+
+    // Provision a Bootstrap Admin (NO DB staffRole rows), a DB Admin, and a regular user
+    const bootRes = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_boot_admin", name: "Boot Super", email: "boot@e2e.test", handle: "boot", roles: [] },
+    });
+    expect(bootRes.ok()).toBeTruthy();
+    const bootBody = (await bootRes.json()) as { cookie: string };
+
+    const dbAdminRes = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_db_admin", name: "DB Admin", email: "dbadmin@e2e.test", roles: ["admin"] },
+    });
+    expect(dbAdminRes.ok()).toBeTruthy();
+    const dbAdminBody = (await dbAdminRes.json()) as { cookie: string };
+
+    const targetRes = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_target_user", name: "Target Dave", email: "dave@e2e.test", roles: [] },
+    });
+    expect(targetRes.ok()).toBeTruthy();
+
+    // 1. DB Admin logs in: sees Database Admin Mode banner and disabled Admin switch
+    const dbCtx = await browser.newContext({ baseURL: origin });
+    const [dbCookieName, dbCookieVal] = dbAdminBody.cookie.split("=", 2);
+    await dbCtx.addCookies([{ name: dbCookieName!, value: dbCookieVal!, url: origin }]);
+    const dbPage = await dbCtx.newPage();
+    await dbPage.goto("/users");
+    await expect(dbPage.getByText("Database Admin Mode (staffRole)")).toBeVisible();
+    await expect(dbPage.getByText("Config Locked")).toBeVisible();
+    await expect(dbPage.getByRole("switch", { name: "Toggle admin role for dave@e2e.test" })).toBeDisabled();
+    await dbCtx.close();
+
+    // 2. Bootstrap Admin logs in with empty staffRole: sees Bootstrap Super-Admin Mode banner
+    const [bootCookieName, bootCookieVal] = bootBody.cookie.split("=", 2);
+    await page.context().addCookies([{ name: bootCookieName!, value: bootCookieVal!, url: origin }]);
+    await page.goto("/users");
+    await expect(page.getByText("Bootstrap Super-Admin Mode (Config)")).toBeVisible();
+    await expect(page.getByText("Config Locked")).toBeVisible();
+
+    const adminSwitch = page.getByRole("switch", { name: "Toggle admin role for dave@e2e.test" });
+    await expect(adminSwitch).toBeEnabled();
+    await expect(adminSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Click Admin switch -> confirmation dialog opens; Cancel leaves role unchanged
+    await adminSwitch.click();
+    await expect(page.getByRole("heading", { name: "Grant admin role to Target Dave?" })).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect(adminSwitch).toHaveAttribute("aria-checked", "false");
+
+    // Click Admin switch again and confirm -> user promoted to DB Admin
+    await adminSwitch.click();
+    await page.getByRole("button", { name: "Confirm Grant Admin" }).click();
+    await expect(page.getByText("Granted admin")).toBeVisible();
+    await expect(adminSwitch).toHaveAttribute("aria-checked", "true");
+
+    // Revoke Admin via confirmation dialog -> returns to member
+    await adminSwitch.click();
+    await expect(page.getByRole("heading", { name: "Revoke admin role from Target Dave?" })).toBeVisible();
+    await page.getByRole("button", { name: "Confirm Revoke Admin" }).click();
+    await expect(page.getByText("Revoked admin")).toBeVisible();
+    await expect(adminSwitch).toHaveAttribute("aria-checked", "false");
   });
 });

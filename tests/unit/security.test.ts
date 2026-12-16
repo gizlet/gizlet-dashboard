@@ -1,7 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { checkCsrf, extractBearer, normalizeOrigin, resolveSessionToken, timingSafeEqual } from "../../worker/auth.ts";
-import { hasRole, isRole, orderRoles } from "../../worker/lib/roles.ts";
+import {
+  effectiveRoles,
+  hasRole,
+  isBootstrapAdmin,
+  isRole,
+  orderRoles,
+  parseBootstrapAdmins,
+} from "../../worker/lib/roles.ts";
 import { frameCsp, liveBlocks, previewPageHtml } from "../../worker/lib/frames.ts";
 
 describe("auth helpers & CSRF defense", () => {
@@ -151,6 +158,42 @@ describe("RBAC role helpers", () => {
     assert.deepEqual(orderRoles(["curator", "admin", "editor", "curator"]), ["admin", "editor", "curator"]);
     assert.equal(isRole("admin"), true);
     assert.equal(isRole("superadmin"), false);
+  });
+
+  it("parses BOOTSTRAP_ADMINS strictly and ignores malformed or mutable entries", () => {
+    const empty = parseBootstrapAdmins(undefined);
+    assert.equal(empty.ids.size, 0);
+    assert.equal(empty.emails.size, 0);
+
+    const parsed = parseBootstrapAdmins(
+      " , id:usr_01J, EMAIL:Ops@Gizlet.io , id: , email:bad-no-at, handle:idy, github:idy, usr_bare, bare@gizlet.io, id:bad space, email:bad space@gizlet.io ",
+    );
+    assert.deepEqual([...parsed.ids], ["usr_01J"]);
+    assert.deepEqual([...parsed.emails], ["ops@gizlet.io"]);
+  });
+
+  it("matches bootstrap admins by immutable id or verified email only", () => {
+    const raw = "id:usr_boot_1,email:ops@gizlet.io";
+
+    // Exact id match works even when email is different or unverified
+    assert.equal(isBootstrapAdmin({ id: "usr_boot_1", email: "other@example.com", emailVerified: false }, raw), true);
+    // Id match is exact (case-sensitive)
+    assert.equal(isBootstrapAdmin({ id: "USR_BOOT_1", email: "other@example.com", emailVerified: true }, raw), false);
+    // Email match is case-insensitive ONLY when emailVerified === true
+    assert.equal(isBootstrapAdmin({ id: "usr_other", email: "OPS@GIZLET.IO", emailVerified: true }, raw), true);
+    assert.equal(isBootstrapAdmin({ id: "usr_other", email: "ops@gizlet.io", emailVerified: false }, raw), false);
+    assert.equal(isBootstrapAdmin({ id: "usr_other", email: "ops@gizlet.io", emailVerified: null }, raw), false);
+    assert.equal(isBootstrapAdmin({ id: "usr_other", email: "ops@gizlet.io" }, raw), false);
+    // Empty config matches nobody
+    assert.equal(isBootstrapAdmin({ id: "usr_boot_1", email: "ops@gizlet.io", emailVerified: true }, ""), false);
+  });
+
+  it("overlays bootstrap admin onto dynamic DB roles cleanly", () => {
+    assert.deepEqual(effectiveRoles([], true), ["admin"]);
+    assert.deepEqual(effectiveRoles(["curator"], true), ["admin", "curator"]);
+    assert.deepEqual(effectiveRoles(["admin", "editor"], true), ["admin", "editor"]);
+    assert.deepEqual(effectiveRoles(["curator", "editor"], false), ["editor", "curator"]);
+    assert.deepEqual(effectiveRoles([], false), []);
   });
 });
 

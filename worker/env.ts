@@ -36,6 +36,8 @@ export interface Env {
   GITHUB_APP_PRIVATE_KEY?: string;
   BETTER_AUTH_SECRET: string;
   ADMIN_TOKEN?: string;
+  /** Comma-separated bootstrap super-admins (`id:<userId>` or verified `email:<address>`). */
+  BOOTSTRAP_ADMINS?: string;
   /** "1" enables local dev/test bootstrap helpers; production always "0". */
   DEV_HOST_OVERRIDE?: string;
 }

@@ -25,6 +25,7 @@ pnpm exec wrangler dev --port "$DEV_PORT" --inspector-port 0 --ip 127.0.0.1 --lo
   --var "SITE_ORIGIN:$FIXTURE" \
   --var "GITHUB_API:$FIXTURE" \
   --var "ADMIN_TOKEN:$ADMIN_TOKEN" \
+  --var "BOOTSTRAP_ADMINS:id:e2e_boot_admin" \
   --var "BETTER_AUTH_SECRET:$BETTER_AUTH_SECRET" \
   >"$STATE/dev.log" 2>&1 &
 worker_job=$!

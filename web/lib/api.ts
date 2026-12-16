@@ -75,11 +75,13 @@ export interface SessionInfo {
     id: string;
     name: string;
     email: string;
+    emailVerified?: boolean;
     image: string | null;
     handle: string | null;
     githubLogin: string | null;
   } | null;
   roles: Role[];
+  is_bootstrap_admin: boolean;
   site_origin: string;
   dashboard_origin: string;
   abilities: {
@@ -94,6 +96,7 @@ export interface SessionInfo {
     handhelds: boolean;
     links: boolean;
     users: boolean;
+    manage_admins: boolean;
     fame: boolean;
     ops_health: boolean;
     audit_all: boolean;
