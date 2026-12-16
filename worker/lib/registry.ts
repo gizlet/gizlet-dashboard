@@ -6,7 +6,7 @@ import { rescore } from "./score.ts";
 
 export type Visibility = "published" | "listed" | "unpublished" | "blocked";
 export const VISIBILITIES: readonly Visibility[] = ["published", "listed", "unpublished", "blocked"];
-export const isRemoved = (v: string) => v === "unpublished" || v === "blocked";
+export const isBlocked = (v: string) => v === "blocked";
 
 export interface GizletRow {
   repo: string;
