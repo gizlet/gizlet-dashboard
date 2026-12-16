@@ -5,6 +5,7 @@ import { linkProblem, normalizeLinkId } from "../../worker/lib/links.ts";
 import { parseTakedownOptions } from "../../worker/lib/dmca.ts";
 import { validateThresholds } from "../../worker/lib/fame.ts";
 import { parseRepoAddress } from "../../worker/lib/repo.ts";
+import { localizedText } from "../../web/lib/localized.ts";
 
 describe("blog input validation & state transitions", () => {
   it("parses valid 4-locale post input", () => {
@@ -132,5 +133,18 @@ describe("short links, DMCA, Fame thresholds & repo addresses", () => {
     assert.equal(parseRepoAddress("github.com/gizlet/overeaten")?.key, "github.com/gizlet/overeaten");
     assert.equal(parseRepoAddress("gizlet.io/kuro/pixel-synth")?.key, "gizlet.io/kuro/pixel-synth");
     assert.equal(parseRepoAddress("invalid"), null);
+  });
+
+  it("resolves localized gizlet names with gizlet.io locale fallback order", () => {
+    assert.equal(localizedText({ "zh-CN": "自助大胃王" }, "Overeaten", "zh-CN"), "自助大胃王");
+    assert.equal(localizedText({ "zh-Hans": "GBA 伴侣" }, "GBA Companion", "zh-CN"), "GBA 伴侣");
+    assert.equal(localizedText({ zh: "兜底中文", "zh-CN": "简体优先" }, "Fallback", "zh-CN"), "简体优先");
+    assert.equal(localizedText({ zh_cn: "下划线标签" }, "Fallback", "zh-CN"), "下划线标签");
+    assert.equal(localizedText({ "zh-TW": "繁體中文" }, "Overeaten", "zh-CN"), "Overeaten");
+    assert.equal(localizedText({ "zh-CN": "   ", zh: "非空中文" }, "Fallback", "zh-CN"), "非空中文");
+    assert.equal(localizedText({ "zh-CN": "自助大胃王" }, "Overeaten", "en"), "Overeaten");
+    assert.equal(localizedText({ en: "Shadow Box", "zh-CN": "影盒" }, "影盒", "en"), "Shadow Box");
+    assert.equal(localizedText({}, "Godot 4 Runtime", "zh-CN"), "Godot 4 Runtime");
+    assert.equal(localizedText(null, "Godot 4 Runtime", "zh-CN"), "Godot 4 Runtime");
   });
 });

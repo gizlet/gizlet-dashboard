@@ -48,6 +48,7 @@ interface CommentItem {
   id: number;
   repo: string;
   gizlet_name: string | null;
+  gizlet_names?: Record<string, string>;
   author_name: string;
   author_github: string | null;
   body: string | null;

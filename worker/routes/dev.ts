@@ -131,12 +131,12 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
     ).bind(now - 30 * 86_400_000),
     c.env.DB.prepare(
       `INSERT OR REPLACE INTO gizlets
-        (repo, owner, name_repo, repository_id, app_id, name, description, kind, category, platform, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
+        (repo, owner, name_repo, repository_id, app_id, name, names, description, kind, category, platform, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
        VALUES
-        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', 1, 1, '["scanned"]', 92, 4820, ?1, ?1, ?1),
-        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', 0, 1, '[]', 55, 215, ?1, ?1, ?1),
-        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', 0, 1, '[]', 48, 98, ?1, ?1, ?1),
-        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', 0, 1, '["scanned"]', 70, 0, ?1, ?1, ?1)`,
+        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '{"zh-CN":"自助大胃王"}', '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', 1, 1, '["scanned"]', 92, 4820, ?1, ?1, ?1),
+        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', '{"zh-CN":"口袋像素合成器"}', 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', 0, 1, '[]', 55, 215, ?1, ?1, ?1),
+        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', '{"zh-Hans":"GBA 伴侣"}', 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', 0, 1, '[]', 48, 98, ?1, ?1, ?1),
+        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', '{}', 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', 0, 1, '["scanned"]', 70, 0, ?1, ?1, ?1)`,
     ).bind(now),
     c.env.DB.prepare(
       `INSERT OR REPLACE INTO releases (repo, tag, version, status, revision, error, warnings, spec_json, mirrored, published_at, updated_at, scan, source)

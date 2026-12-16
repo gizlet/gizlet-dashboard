@@ -100,7 +100,9 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
 
     if (q) {
       const p = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
-      where.push(`(lower(g.repo) LIKE ${p} ESCAPE '\\' OR lower(g.name) LIKE ${p} ESCAPE '\\' OR lower(g.owner) LIKE ${p} ESCAPE '\\' OR lower(g.app_id) LIKE ${p} ESCAPE '\\')`);
+      where.push(
+        `(lower(g.repo) LIKE ${p} ESCAPE '\\' OR lower(g.name) LIKE ${p} ESCAPE '\\' OR lower(g.owner) LIKE ${p} ESCAPE '\\' OR lower(g.app_id) LIKE ${p} ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(g.names) AND json_type(g.names) = 'object' THEN g.names ELSE '{}' END) WHERE json_each.type = 'text' AND lower(json_each.value) LIKE ${p} ESCAPE '\\'))`,
+      );
     }
     if (visibility) where.push(`g.visibility = ${bind(visibility)}`);
     if (kind) where.push(`g.kind = ${bind(kind)}`);

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Languages } from "lucide-react";
+import { localizedText } from "@/lib/localized";
 import { cn } from "@/lib/utils";
 
 export type UILocale = "en" | "zh-CN";
@@ -1332,6 +1333,7 @@ interface I18nContextValue {
   setLocale: (locale: UILocale) => void;
   t: (key: I18nKey, vars?: Record<string, string | number>) => string;
   tEnum: (prefix: string, value: string) => string;
+  localizedName: (names: Record<string, string> | null | undefined, fallback: string) => string;
 }
 
 const I18nContext = React.createContext<I18nContextValue>({
@@ -1339,6 +1341,7 @@ const I18nContext = React.createContext<I18nContextValue>({
   setLocale: () => {},
   t: (key) => EN[key],
   tEnum: (_prefix, value) => value,
+  localizedName: (names, fallback) => localizedText(names, fallback, "en"),
 });
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
@@ -1398,7 +1401,15 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     [locale],
   );
 
-  const value = React.useMemo(() => ({ locale, setLocale, t, tEnum }), [locale, setLocale, t, tEnum]);
+  const localizedName = React.useCallback(
+    (names: Record<string, string> | null | undefined, fallback: string) => localizedText(names, fallback, locale),
+    [locale],
+  );
+
+  const value = React.useMemo(
+    () => ({ locale, setLocale, t, tEnum, localizedName }),
+    [locale, setLocale, t, tEnum, localizedName],
+  );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
 }

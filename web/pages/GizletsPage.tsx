@@ -35,6 +35,7 @@ import { useToast } from "@/components/ui/toast";
 interface GizletItem {
   repo: string;
   name: string;
+  names?: Record<string, string>;
   owner: string;
   kind: string;
   category: string;
@@ -108,7 +109,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   const [publishFilter, setPublishFilter] = React.useState("");
   const [sort, setSort] = React.useState("updated");
   const [inspectRepo, setInspectRepo] = React.useState<string | null>(params.get("inspect"));
-  const { locale, t, tEnum } = useI18n();
+  const { locale, t, tEnum, localizedName } = useI18n();
 
   React.useEffect(() => {
     const target = params.get("inspect");
@@ -141,7 +142,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
           const g = info.row.original;
           return (
             <div>
-              <div className="font-medium text-foreground">{g.name}</div>
+              <div className="font-medium text-foreground">{localizedName(g.names, g.name)}</div>
               <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
             </div>
           );
@@ -198,7 +199,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
         cell: (info) => <span className="whitespace-nowrap text-muted-foreground">{formatRelative(info.getValue(), locale)}</span>,
       }),
     ],
-    [locale, t, tEnum],
+    [locale, t, tEnum, localizedName],
   );
 
   const table = useReactTable({
@@ -361,7 +362,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
 function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmin: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { t, tEnum } = useI18n();
+  const { t, tEnum, localizedName } = useI18n();
 
   const { data, isLoading } = useQuery({
     queryKey: ["gizlet-detail", repo],
@@ -438,7 +439,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
         <SheetContent>
           <div className="flex items-start justify-between gap-2 border-b border-border px-5 py-4">
             <div className="min-w-0">
-              <DialogTitle className="truncate pr-0 text-sm font-semibold">{g?.name ?? repo}</DialogTitle>
+              <DialogTitle className="truncate pr-0 text-sm font-semibold">{g ? localizedName(g.names, g.name) : repo}</DialogTitle>
               <DialogDescription className="truncate font-mono text-[11px]">{repo}</DialogDescription>
             </div>
             <Button variant="ghost" size="icon" className="shrink-0" onClick={onClose} aria-label={t("common.close")}>
@@ -635,7 +636,7 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
 }
 
 function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
-  const { locale, t } = useI18n();
+  const { locale, t, localizedName } = useI18n();
 
   const { data, isLoading } = useQuery({
     queryKey: ["featured"],
@@ -693,7 +694,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
                     onClick={() => onInspect(g.repo)}
                     className="cursor-pointer text-left hover:underline"
                   >
-                    <div className="font-semibold">{g.name}</div>
+                    <div className="font-semibold">{localizedName(g.names, g.name)}</div>
                     <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
                   </button>
                 </Td>
