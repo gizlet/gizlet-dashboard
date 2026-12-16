@@ -7,7 +7,7 @@ import { hostedRef, isHostedKey, repoRef } from "../lib/repo.ts";
 import {
   deleteGizlet,
   dlUrl,
-  isRemoved,
+  isBlocked,
   parseJson,
   setVisibility,
   VISIBILITIES,
@@ -53,7 +53,7 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: string | nu
     version: g.version,
     latest_tag: g.latest_tag,
     stable_tag: g.stable_tag,
-    icon_url: !isRemoved(g.visibility) && g.icon && g.latest_tag ? dlUrl(env, g.repo, g.latest_tag, g.icon) : null,
+    icon_url: !isBlocked(g.visibility) && g.icon && g.latest_tag ? dlUrl(env, g.repo, g.latest_tag, g.icon) : null,
     private: g.private === 1,
     visibility: g.visibility,
     locked: g.visibility_locked === 1,
