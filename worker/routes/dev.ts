@@ -33,6 +33,7 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
     id?: string;
     name?: string;
     email?: string;
+    emailVerified?: boolean;
     handle?: string | null;
     githubLogin?: string | null;
     roles?: string[];
@@ -44,6 +45,7 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
   const userId = body.id ?? `usr_${randomUUID().slice(0, 8)}`;
   const name = body.name ?? userId;
   const email = body.email ?? `${userId}@example.test`;
+  const emailVerified = body.emailVerified !== false;
   const token = randomBytes(24).toString("base64url");
   const sessionId = `ses_${randomUUID().slice(0, 12)}`;
   const expiresAt = body.expiresAt ?? new Date(Date.now() + 7 * 86_400_000).toISOString();
@@ -52,9 +54,9 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
   return withPg(c.env, c.executionCtx, async (pool) => {
     await pool.query(
       `INSERT INTO "user" (id, name, email, "emailVerified", handle, "githubLogin", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, true, $4, $5, now(), now())
-       ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email, handle = excluded.handle, "githubLogin" = excluded."githubLogin"`,
-      [userId, name, email, body.handle ?? null, body.githubLogin ?? null],
+       VALUES ($1, $2, $3, $4, $5, $6, now(), now())
+       ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email, "emailVerified" = excluded."emailVerified", handle = excluded.handle, "githubLogin" = excluded."githubLogin"`,
+      [userId, name, email, emailVerified, body.handle ?? null, body.githubLogin ?? null],
     );
     await pool.query(`DELETE FROM "staffRole" WHERE "userId" = $1`, [userId]);
     for (const role of body.roles ?? []) {

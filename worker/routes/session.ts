@@ -13,11 +13,13 @@ sessionRoutes.get("/api/v1/healthz", (c) =>
 sessionRoutes.get("/api/v1/session", (c) =>
   withStaff(c, {}, async (actor) => {
     const isAdmin = actor.roles.includes("admin");
+    const canManageAdmins = actor.isBootstrapAdmin || actor.actorType === "admin_token";
     return c.json(
       {
         actor_type: actor.actorType,
         user: actor.user,
         roles: actor.roles,
+        is_bootstrap_admin: actor.isBootstrapAdmin,
         site_origin: c.env.SITE_ORIGIN,
         dashboard_origin: c.env.DASHBOARD_ORIGIN,
         abilities: {
@@ -32,6 +34,7 @@ sessionRoutes.get("/api/v1/session", (c) =>
           handhelds: hasRole(actor.roles, "curator"),
           links: isAdmin,
           users: isAdmin,
+          manage_admins: canManageAdmins,
           fame: isAdmin,
           ops_health: isAdmin,
           audit_all: isAdmin,

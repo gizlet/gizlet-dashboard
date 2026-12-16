@@ -161,16 +161,20 @@ Authorization: Bearer {{admin_token}}
 HTTP 200
 [Asserts]
 jsonpath "$.actor_type" == "admin_token"
+jsonpath "$.is_bootstrap_admin" == false
 jsonpath "$.abilities.users" == true
+jsonpath "$.abilities.manage_admins" == true
 
-# Admin cookie session succeeds
+# DB Admin cookie session succeeds (not a bootstrap admin)
 GET {{base}}/api/v1/session
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
 jsonpath "$.actor_type" == "session"
 jsonpath "$.user.email" == "alice@gizlet.test"
+jsonpath "$.is_bootstrap_admin" == false
 jsonpath "$.abilities.ops_health" == true
+jsonpath "$.abilities.manage_admins" == false
 
 # 4. CSRF & Sandboxed Origin: null Defense
 POST {{base}}/api/v1/blog/posts
@@ -315,14 +319,33 @@ HTTP 200
 [Asserts]
 jsonpath "$.strike_count" == 0
 
-# 6. Admin Role CLI-Only & Live Role Revocation
-# Web admin cannot grant admin role via web endpoint
-PUT {{base}}/api/v1/staff/members/usr_member/roles/admin
+# 6. Admin Role Tiered Governance & Live Role Revocation
+# Invalid role name returns 400
+PUT {{base}}/api/v1/staff/members/usr_member/roles/superadmin
 Cookie: {{admin_cookie}}
 Origin: {{origin}}
 Content-Type: application/json
 {}
 HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+# DB admin cannot grant or revoke admin role via web endpoint (403 bootstrap_admin_required)
+PUT {{base}}/api/v1/staff/members/usr_member/roles/admin
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "bootstrap_admin_required"
+
+DELETE {{base}}/api/v1/staff/members/usr_admin2/roles/admin
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "bootstrap_admin_required"
 
 # Web admin cannot edit another admin's roles
 PUT {{base}}/api/v1/staff/members/usr_admin2/roles/editor
@@ -457,4 +480,302 @@ jsonpath "$.logs[0].target_type" == "session"
 jsonpath "$.logs[0].target_id" == "{{aged_session_id}}"
 jsonpath "$.logs[0].after.revoked" == true
 body not contains "{{aged_token}}"
+
+# 9. BOOTSTRAP_ADMINS Two-Layer Governance (id:, verified email:, unverified email rejection, web admin grant/revoke, lock protection)
+# Provision Bootstrap Admin by id: with EMPTY staffRole table
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{
+  "id": "usr_boot_id",
+  "name": "Boot By ID",
+  "email": "boot-id@gizlet.test",
+  "emailVerified": false,
+  "roles": [],
+  "apiKeyScopes": ["account"]
+}
+HTTP 201
+[Captures]
+boot_id_cookie: jsonpath "$.cookie"
+boot_id_bearer: jsonpath "$.session_token"
+boot_id_api_key: jsonpath "$.api_key"
+
+# Provision Bootstrap Admin by verified email: (case-insensitive) with EMPTY staffRole
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{
+  "id": "usr_boot_email",
+  "name": "Boot By Email",
+  "email": "BOOT-EMAIL@GIZLET.TEST",
+  "emailVerified": true,
+  "roles": []
+}
+HTTP 201
+[Captures]
+boot_email_bearer: jsonpath "$.session_token"
+
+# Provision unverified user whose email matches BOOTSTRAP_ADMINS email: -> MUST NOT get admin
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{
+  "id": "usr_unverified_boot",
+  "name": "Unverified Email Spoof",
+  "email": "unverified-boot@gizlet.test",
+  "emailVerified": false,
+  "roles": []
+}
+HTTP 201
+[Captures]
+unverified_boot_bearer: jsonpath "$.session_token"
+
+# Provision Bootstrap Admin with gizlet-publish session & publish-only API key -> still rejected by scope checks
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{
+  "id": "usr_boot_pub",
+  "name": "Boot Publish Scoped",
+  "email": "boot-pub@gizlet.test",
+  "roles": [],
+  "clientId": "gizlet-publish",
+  "apiKeyScopes": ["publish"]
+}
+HTTP 201
+[Captures]
+boot_pub_bearer: jsonpath "$.session_token"
+boot_pub_api_key: jsonpath "$.api_key"
+
+# Bootstrap Admin (id:) works via cookie with zero DB rows
+GET {{base}}/api/v1/session
+Cookie: {{boot_id_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.actor_type" == "session"
+jsonpath "$.roles" count == 1
+jsonpath "$.roles[0]" == "admin"
+jsonpath "$.is_bootstrap_admin" == true
+jsonpath "$.abilities.users" == true
+jsonpath "$.abilities.manage_admins" == true
+
+# Bootstrap Admin (id:) works via account-scoped personal API key
+GET {{base}}/api/v1/session
+Authorization: Bearer {{boot_id_api_key}}
+HTTP 200
+[Asserts]
+jsonpath "$.actor_type" == "api_key"
+jsonpath "$.roles[0]" == "admin"
+jsonpath "$.is_bootstrap_admin" == true
+jsonpath "$.abilities.manage_admins" == true
+
+# Bootstrap Admin (verified email:, uppercase) works with zero DB rows
+GET {{base}}/api/v1/session
+Authorization: Bearer {{boot_email_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.roles[0]" == "admin"
+jsonpath "$.is_bootstrap_admin" == true
+jsonpath "$.abilities.manage_admins" == true
+
+# Unverified email matching BOOTSTRAP_ADMINS email: is REJECTED (403 not_staff)
+GET {{base}}/api/v1/session
+Authorization: Bearer {{unverified_boot_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_staff"
+
+# Bootstrap Admin still cannot bypass gizlet-publish session or unscoped API key restrictions
+GET {{base}}/api/v1/session
+Authorization: Bearer {{boot_pub_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "scope"
+
+GET {{base}}/api/v1/session
+Authorization: Bearer {{boot_pub_api_key}}
+HTTP 401
+
+# GET /api/v1/users reports roles, db_roles, is_bootstrap_admin accurately
+GET {{base}}/api/v1/users?q=usr_boot_id
+Cookie: {{boot_id_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.users[0].id" == "usr_boot_id"
+jsonpath "$.users[0].roles[0]" == "admin"
+jsonpath "$.users[0].db_roles" count == 0
+jsonpath "$.users[0].is_bootstrap_admin" == true
+
+GET {{base}}/api/v1/users?q=usr_unverified_boot
+Cookie: {{boot_id_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.users[0].id" == "usr_unverified_boot"
+jsonpath "$.users[0].email_verified" == false
+jsonpath "$.users[0].roles" count == 0
+jsonpath "$.users[0].is_bootstrap_admin" == false
+
+# GET /api/v1/staff/members includes BOOTSTRAP_ADMINS sorted first and excludes unverified email match
+GET {{base}}/api/v1/staff/members
+Cookie: {{boot_id_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.members[0].is_bootstrap_admin" == true
+jsonpath "$.members[0].roles" contains "admin"
+body contains "usr_boot_id"
+body contains "usr_boot_email"
+body not contains "usr_unverified_boot"
+
+# Bootstrap Admin CAN grant database admin role to a regular user via web endpoint
+PUT {{base}}/api/v1/staff/members/usr_member/roles/admin
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.user.roles" contains "admin"
+jsonpath "$.user.db_roles" contains "admin"
+jsonpath "$.user.is_bootstrap_admin" == false
+
+# Newly promoted DB Admin immediately accesses admin endpoints, but manage_admins is false
+GET {{base}}/api/v1/session
+Authorization: Bearer {{member_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.roles[0]" == "admin"
+jsonpath "$.is_bootstrap_admin" == false
+jsonpath "$.abilities.users" == true
+jsonpath "$.abilities.manage_admins" == false
+
+GET {{base}}/api/v1/users?q=usr_member
+Authorization: Bearer {{member_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.users[0].roles[0]" == "admin"
+jsonpath "$.users[0].db_roles[0]" == "admin"
+jsonpath "$.users[0].is_bootstrap_admin" == false
+
+# Promoted DB Admin CANNOT grant or revoke admin on others
+PUT {{base}}/api/v1/staff/members/usr_editor/roles/admin
+Authorization: Bearer {{member_bearer}}
+Content-Type: application/json
+{}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "bootstrap_admin_required"
+
+DELETE {{base}}/api/v1/staff/members/usr_admin2/roles/admin
+Authorization: Bearer {{member_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "bootstrap_admin_required"
+
+# Verify immutable audit log recorded role.grant with before/after roles
+GET {{base}}/api/v1/audit-logs?action=role.grant&target_id=usr_member
+Cookie: {{boot_id_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].actor_user_id" == "usr_boot_id"
+jsonpath "$.logs[0].action" == "role.grant"
+jsonpath "$.logs[0].before.roles" count == 0
+jsonpath "$.logs[0].after.roles[0]" == "admin"
+
+# Bootstrap Admin CAN revoke database admin role from usr_member and revocation takes effect immediately
+DELETE {{base}}/api/v1/staff/members/usr_member/roles/admin
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+HTTP 200
+[Asserts]
+jsonpath "$.user.roles" count == 0
+jsonpath "$.user.db_roles" count == 0
+
+GET {{base}}/api/v1/session
+Authorization: Bearer {{member_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_staff"
+
+GET {{base}}/api/v1/audit-logs?action=role.revoke&target_id=usr_member
+Cookie: {{boot_id_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].actor_user_id" == "usr_boot_id"
+jsonpath "$.logs[0].action" == "role.revoke"
+jsonpath "$.logs[0].before.roles[0]" == "admin"
+jsonpath "$.logs[0].after.roles" count == 0
+
+# Bootstrap Admin CANNOT grant or revoke admin on self or another Bootstrap Admin (409 protected_bootstrap_admin)
+DELETE {{base}}/api/v1/staff/members/usr_boot_id/roles/admin
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "protected_bootstrap_admin"
+
+PUT {{base}}/api/v1/staff/members/usr_boot_id/roles/admin
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "protected_bootstrap_admin"
+
+DELETE {{base}}/api/v1/staff/members/usr_boot_email/roles/admin
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "protected_bootstrap_admin"
+
+# Editor/curator toggles on Bootstrap Admin or DB Admin still return 409 is_admin
+PUT {{base}}/api/v1/staff/members/usr_boot_email/roles/editor
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "is_admin"
+
+PUT {{base}}/api/v1/staff/members/usr_admin2/roles/curator
+Cookie: {{boot_id_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "is_admin"
+
+# ADMIN_TOKEN CLI cannot revoke or modify admin on Bootstrap Admin (409 protected_bootstrap_admin)
+DELETE {{base}}/api/v1/admin/users/usr_boot_id/roles/admin
+Authorization: Bearer {{admin_token}}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "protected_bootstrap_admin"
+
+PUT {{base}}/api/v1/admin/users/usr_boot_id/roles/admin
+Authorization: Bearer {{admin_token}}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "protected_bootstrap_admin"
+
+DELETE {{base}}/api/v1/staff/members/usr_boot_id/roles/admin
+Authorization: Bearer {{admin_token}}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "protected_bootstrap_admin"
+
+# ADMIN_TOKEN CAN grant and revoke admin on non-bootstrap users via /api/v1/staff/members too
+PUT {{base}}/api/v1/staff/members/usr_member/roles/admin
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.user.roles[0]" == "admin"
+
+DELETE {{base}}/api/v1/staff/members/usr_member/roles/admin
+Authorization: Bearer {{admin_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.user.roles" count == 0
+
 

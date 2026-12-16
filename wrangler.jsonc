@@ -54,6 +54,7 @@
     "DL_ORIGIN": "https://gizlet.io/assets",
     "GITHUB_API": "https://api.github.com",
     "GITHUB_APP_CLIENT_ID": "Iv23liesfsX4BHK81hC5",
+    "BOOTSTRAP_ADMINS": "id:db4XofOCGD8kAKaW8KL3zNfAyVOa6aeK",
     "DEV_HOST_OVERRIDE": "0"
   },
   "observability": { "enabled": true }

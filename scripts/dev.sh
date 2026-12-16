@@ -11,6 +11,7 @@ STATE=$(mktemp -d "${TMPDIR:-/tmp}/gizlet-dashboard-dev.XXXXXX")
 WORKER_PORT="${WORKER_PORT:-8788}"
 VITE_PORT="${VITE_PORT:-5173}"
 ADMIN_TOKEN="${ADMIN_TOKEN:-dev-admin-token}"
+BOOTSTRAP_ADMINS="${BOOTSTRAP_ADMINS:-id:usr_dev_admin}"
 BETTER_AUTH_SECRET="${BETTER_AUTH_SECRET:-dev-secret-0123456789abcdef0123456789abcdef}"
 
 source scripts/local-env.sh
@@ -28,6 +29,7 @@ pnpm exec wrangler dev --port "$WORKER_PORT" --inspector-port 0 --ip 127.0.0.1 -
   --var "SITE_ORIGIN:$FIXTURE" \
   --var "GITHUB_API:$FIXTURE" \
   --var "ADMIN_TOKEN:$ADMIN_TOKEN" \
+  --var "BOOTSTRAP_ADMINS:$BOOTSTRAP_ADMINS" \
   --var "BETTER_AUTH_SECRET:$BETTER_AUTH_SECRET" \
   >"$STATE/dev.log" 2>&1 &
 worker_job=$!

@@ -285,8 +285,11 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
               <span className="truncate text-xs font-semibold text-foreground">
                 {session.user?.name ?? t("common.operator")}
               </span>
-              <Badge variant="success" className="shrink-0 px-1.5 py-0 text-[10px]">
-                {tEnum("role", session.roles[0] ?? "staff")}
+              <Badge
+                variant={session.is_bootstrap_admin ? "warning" : "success"}
+                className="shrink-0 px-1.5 py-0 text-[10px]"
+              >
+                {session.is_bootstrap_admin ? t("role.bootstrapAdmin") : tEnum("role", session.roles[0] ?? "staff")}
               </Badge>
             </div>
             <div className="truncate font-mono text-[10.5px] text-muted-foreground">

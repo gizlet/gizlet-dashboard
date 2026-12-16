@@ -92,7 +92,7 @@ function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: (
         />
         <Route
           path="/users"
-          element={session.abilities.users ? <UsersPage /> : <Navigate to="/overview" replace />}
+          element={session.abilities.users ? <UsersPage session={session} /> : <Navigate to="/overview" replace />}
         />
         <Route path="/ops" element={<OpsPage session={session} />} />
         <Route path="*" element={<Navigate to="/overview" replace />} />

@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto"
 import { Pool } from "pg";
 import type { Context } from "hono";
 import type { Env } from "./env.ts";
-import { hasRole, rolesOf, type Role } from "./lib/roles.ts";
+import { dbRolesOf, effectiveRoles, hasRole, isBootstrapAdmin, type Role } from "./lib/roles.ts";
 
 export const PUBLISH_CLIENT = "gizlet-publish";
 const API_KEY_PREFIX = "gzk_";
@@ -14,6 +14,7 @@ export interface DashboardUser {
   id: string;
   name: string;
   email: string;
+  emailVerified: boolean;
   image: string | null;
   handle: string | null;
   githubLogin: string | null;
@@ -25,6 +26,7 @@ export interface AuthActor {
   userId: string | null;
   email: string | null;
   roles: Role[];
+  isBootstrapAdmin: boolean;
   usedCookie: boolean;
   sessionId: string | null;
   sessionToken: string | null;
@@ -156,7 +158,7 @@ async function lookupSessionReadOnly(
     DashboardUser & { session_id: string; session_token: string; client_id: string | null; expires_at: Date | string }
   >(
     `SELECT s.id AS session_id, s.token AS session_token, s."clientId" AS client_id, s."expiresAt" AS expires_at,
-            u.id, u.name, u.email, u.image, u.handle, u."githubLogin"
+            u.id, u.name, u.email, u."emailVerified", u.image, u.handle, u."githubLogin"
        FROM "session" s
        JOIN "user" u ON u.id = s."userId"
       WHERE s.token = $1
@@ -175,6 +177,7 @@ async function lookupSessionReadOnly(
       id: row.id,
       name: row.name,
       email: row.email,
+      emailVerified: row.emailVerified === true,
       image: row.image ?? null,
       handle: row.handle ?? null,
       githubLogin: row.githubLogin ?? null,
@@ -199,14 +202,23 @@ async function lookupApiKeyAccount(pool: Pool, key: string): Promise<{ user: Das
   if (!API_KEY_RE.test(key)) return null;
   const digest = createHash("sha256").update(key).digest("hex");
   const { rows } = await pool.query<DashboardUser & { scopes: string[] }>(
-    `SELECT u.id, u.name, u.email, u.image, u.handle, u."githubLogin", k.scopes
+    `SELECT u.id, u.name, u.email, u."emailVerified", u.image, u.handle, u."githubLogin", k.scopes
        FROM personal_api_key k JOIN "user" u ON u.id = k.user_id
       WHERE k.digest = $1 FOR SHARE OF k`,
     [digest],
   );
   const row = rows[0];
   if (!row) return null;
-  const { scopes, ...user } = row;
+  const { scopes, ...rawUser } = row;
+  const user: DashboardUser = {
+    id: rawUser.id,
+    name: rawUser.name,
+    email: rawUser.email,
+    emailVerified: rawUser.emailVerified === true,
+    image: rawUser.image ?? null,
+    handle: rawUser.handle ?? null,
+    githubLogin: rawUser.githubLogin ?? null,
+  };
   return { user, scopes };
 }
 
@@ -240,6 +252,7 @@ export async function authenticate(
         userId: null,
         email: null,
         roles: ["admin", "editor", "curator"],
+        isBootstrapAdmin: false,
         usedCookie: false,
         sessionId: null,
         sessionToken: null,
@@ -257,6 +270,7 @@ export async function authenticate(
         userId: null,
         email: null,
         roles: ["admin", "editor", "curator"],
+        isBootstrapAdmin: false,
         usedCookie: false,
         sessionId: null,
         sessionToken: null,
@@ -270,7 +284,8 @@ export async function authenticate(
     if (!found || !found.scopes.includes("account")) {
       return { ok: false, status: 401, code: "unauthorized", message: "invalid or unscoped personal API key" };
     }
-    const roles = await rolesOf(pool, found.user.id);
+    const bootstrap = isBootstrapAdmin(found.user, env.BOOTSTRAP_ADMINS);
+    const roles = effectiveRoles(await dbRolesOf(pool, found.user.id), bootstrap);
     if (!opts.allowNonStaff && roles.length === 0) {
       return { ok: false, status: 403, code: "not_staff", message: "staff role required", user: found.user };
     }
@@ -282,6 +297,7 @@ export async function authenticate(
         userId: found.user.id,
         email: found.user.email,
         roles,
+        isBootstrapAdmin: bootstrap,
         usedCookie: false,
         sessionId: null,
         sessionToken: null,
@@ -302,7 +318,8 @@ export async function authenticate(
     return { ok: false, status: 403, code: "scope", message: "gizlet-publish sessions cannot access the dashboard" };
   }
   const { user, session: sess } = found;
-  const roles = await rolesOf(pool, user.id);
+  const bootstrap = isBootstrapAdmin(user, env.BOOTSTRAP_ADMINS);
+  const roles = effectiveRoles(await dbRolesOf(pool, user.id), bootstrap);
   if (!opts.allowNonStaff && roles.length === 0) {
     return { ok: false, status: 403, code: "not_staff", message: "staff role required", user };
   }
@@ -314,6 +331,7 @@ export async function authenticate(
       userId: user.id,
       email: user.email,
       roles,
+      isBootstrapAdmin: bootstrap,
       usedCookie: resolved.usedCookie,
       sessionId: sess.id,
       sessionToken: sess.token,
