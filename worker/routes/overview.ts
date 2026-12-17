@@ -4,11 +4,10 @@ import { withStaff } from "../auth.ts";
 import { hasRole } from "../lib/roles.ts";
 import { postJson, listPosts } from "../lib/blog.ts";
 import { queryOverviewHttpSummary } from "../lib/analytics.ts";
+import { fillDailySeries, parseOverviewRange, utcDayWindow } from "../lib/overview.ts";
 import { parseJson } from "../lib/registry.ts";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
-
-const RANGE_DAYS: Record<string, number> = { "7d": 7, "30d": 30, "90d": 90 };
 
 interface ProbeAgg {
   host: string;
@@ -20,11 +19,9 @@ interface ProbeAgg {
 
 overviewRoutes.get("/api/v1/overview", (c) =>
   withStaff(c, {}, async (actor, pool) => {
-    const rangeParam = c.req.query("range") ?? "30d";
-    const days = RANGE_DAYS[rangeParam] ?? 30;
-    const range = rangeParam in RANGE_DAYS ? rangeParam : "30d";
+    const { range, days } = parseOverviewRange(c.req.query("range"));
     const now = Date.now();
-    const sinceMs = now - days * 24 * 60 * 60 * 1000;
+    const dayWindow = utcDayWindow(now, days);
     const nowSec = Math.floor(now / 1000);
     const currentHour = Math.floor(nowSec / 3600) * 3600;
     const probeSince = currentHour - 23 * 3600;
@@ -33,7 +30,19 @@ overviewRoutes.get("/api/v1/overview", (c) =>
     const canBlog = hasRole(actor.roles, "editor");
     const isAdmin = actor.roles.includes("admin");
 
-    const [gizletCounts, awaitingTotalRow, trendRows, awaitingRows, blogRows, probeRows, pgStats, httpSummary] = await Promise.all([
+    const [
+      gizletCounts,
+      awaitingTotalRow,
+      trendRows,
+      newAppsRows,
+      releasePublishRows,
+      awaitingRows,
+      blogRows,
+      probeRows,
+      pgStats,
+      registrationRows,
+      httpSummary,
+    ] = await Promise.all([
       canGizlets
         ? c.env.DB.prepare(
             `SELECT
@@ -73,10 +82,67 @@ overviewRoutes.get("/api/v1/overview", (c) =>
               GROUP BY day
               ORDER BY day ASC`,
           )
-            .bind(sinceMs)
+            .bind(dayWindow.startMs)
             .all<{ day: string; downloads: number; events: number }>()
             .then((r) => r.results)
         : Promise.resolve([]),
+      canGizlets
+        ? c.env.DB.prepare(
+            `SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day,
+                    count(*) AS new_apps
+               FROM gizlets
+              WHERE kind != 'runtime'
+                AND latest_tag IS NOT NULL
+                AND created_at >= ?
+              GROUP BY day
+              ORDER BY day ASC`,
+          )
+            .bind(dayWindow.startMs)
+            .all<{ day: string; new_apps: number }>()
+            .then((r) => r.results)
+        : Promise.resolve(null),
+      canGizlets
+        ? c.env.DB.prepare(
+            `WITH publish_events AS (
+               SELECT r.repo,
+                      r.tag,
+                      r.published_at AS ts
+                 FROM releases r
+                 LEFT JOIN gizlets g ON g.repo = r.repo
+                WHERE coalesce(g.kind, 'app') != 'runtime'
+                  AND r.status = 'ready'
+                  AND r.published_at >= ?1
+                  AND NOT EXISTS (
+                    SELECT 1
+                      FROM hosted_builds hb
+                     WHERE hb.repo = r.repo
+                       AND hb.status = 'submitted'
+                       AND coalesce(nullif(hb.tag, ''), 'v' || hb.version || '-dev.' || hb.build) = r.tag
+                  )
+               UNION ALL
+               SELECT hb.repo,
+                      coalesce(nullif(hb.tag, ''), 'v' || hb.version || '-dev.' || hb.build) AS tag,
+                      coalesce(hb.submitted_at, hb.created_at) AS ts
+                 FROM hosted_builds hb
+                 LEFT JOIN gizlets g ON g.repo = hb.repo
+                 LEFT JOIN releases r
+                   ON r.repo = hb.repo
+                  AND r.tag = coalesce(nullif(hb.tag, ''), 'v' || hb.version || '-dev.' || hb.build)
+                WHERE coalesce(g.kind, 'app') != 'runtime'
+                  AND hb.status = 'submitted'
+                  AND coalesce(r.status, 'ready') = 'ready'
+                  AND coalesce(hb.submitted_at, hb.created_at) >= ?1
+             )
+             SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day,
+                    count(*) AS releases
+               FROM publish_events
+              GROUP BY day
+              ORDER BY day ASC`,
+          )
+            .bind(dayWindow.startMs)
+            .all<{ day: string; releases: number }>()
+            .then((r) => r.results)
+        : Promise.resolve(null),
       canGizlets
         ? c.env.DB.prepare(
             `SELECT g.repo, g.name, g.names, g.owner, g.kind, g.platform, g.version, g.latest_tag, g.updated_at,
@@ -159,17 +225,49 @@ overviewRoutes.get("/api/v1/overview", (c) =>
               cloud_profiles: 0,
             }))
         : Promise.resolve(null),
+      isAdmin
+        ? pool
+            .query<{ day: string; users: number | string }>(
+              `SELECT to_char(date_trunc('day', "createdAt" AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
+                      count(*)::int AS users
+                 FROM "user"
+                WHERE "createdAt" >= $1::timestamptz
+                GROUP BY 1
+                ORDER BY 1 ASC`,
+              [dayWindow.startIso],
+            )
+            .then((r) => r.rows)
+            .catch((err) => {
+              console.error("Failed to query daily user registrations", err);
+              return [] as { day: string; users: number | string }[];
+            })
+        : Promise.resolve(null),
       isAdmin ? queryOverviewHttpSummary(c.env).catch(() => null) : Promise.resolve(null),
     ]);
 
-    // Build continuous daily series for chart
-    const trendMap = new Map(trendRows.map((r) => [r.day, r]));
-    const trend: { day: string; downloads: number; events: number }[] = [];
-    for (let i = days - 1; i >= 0; i--) {
-      const d = new Date(now - i * 86_400_000).toISOString().slice(0, 10);
-      const hit = trendMap.get(d);
-      trend.push({ day: d, downloads: Number(hit?.downloads ?? 0), events: Number(hit?.events ?? 0) });
-    }
+    // Build continuous daily UTC series for charts
+    const trend = fillDailySeries(dayWindow.days, trendRows, (day, hit) => ({
+      day,
+      downloads: Number(hit?.downloads ?? 0),
+      events: Number(hit?.events ?? 0),
+    }));
+
+    const registrations = registrationRows
+      ? fillDailySeries(dayWindow.days, registrationRows, (day, hit) => ({
+          day,
+          users: Number(hit?.users ?? 0),
+        }))
+      : null;
+
+    const newAppsByDay = new Map((newAppsRows ?? []).map((r) => [r.day, Number(r.new_apps ?? 0)]));
+    const releasesByDay = new Map((releasePublishRows ?? []).map((r) => [r.day, Number(r.releases ?? 0)]));
+    const publishes = canGizlets
+      ? dayWindow.days.map((day) => ({
+          day,
+          new_apps: newAppsByDay.get(day) ?? 0,
+          releases: releasesByDay.get(day) ?? 0,
+        }))
+      : null;
 
     // Build 24h hourly buckets for gizlet.io & gizlet.cc
     const hosts = ["gizlet.io", "gizlet.cc"].map((host) => {
@@ -228,6 +326,8 @@ overviewRoutes.get("/api/v1/overview", (c) =>
         http_activity: httpSummary,
         blog: blogSummary,
         trend,
+        registrations,
+        publishes,
         awaiting: awaitingRows.map((r) => ({
           repo: r.repo,
           name: r.name,

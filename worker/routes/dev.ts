@@ -39,6 +39,7 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
     roles?: string[];
     clientId?: string | null;
     apiKeyScopes?: string[];
+    createdAt?: string;
     expiresAt?: string;
     updatedAt?: string;
   };
@@ -48,15 +49,16 @@ devRoutes.post("/api/v1/dev/user", async (c) => {
   const emailVerified = body.emailVerified !== false;
   const token = randomBytes(24).toString("base64url");
   const sessionId = `ses_${randomUUID().slice(0, 12)}`;
+  const createdAt = body.createdAt ?? new Date().toISOString();
   const expiresAt = body.expiresAt ?? new Date(Date.now() + 7 * 86_400_000).toISOString();
   const updatedAt = body.updatedAt ?? new Date().toISOString();
 
   return withPg(c.env, c.executionCtx, async (pool) => {
     await pool.query(
       `INSERT INTO "user" (id, name, email, "emailVerified", handle, "githubLogin", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, $4, $5, $6, now(), now())
+       VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, now())
        ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email, "emailVerified" = excluded."emailVerified", handle = excluded.handle, "githubLogin" = excluded."githubLogin"`,
-      [userId, name, email, emailVerified, body.handle ?? null, body.githubLogin ?? null],
+      [userId, name, email, emailVerified, body.handle ?? null, body.githubLogin ?? null, createdAt],
     );
     await pool.query(`DELETE FROM "staffRole" WHERE "userId" = $1`, [userId]);
     for (const role of body.roles ?? []) {
@@ -152,6 +154,15 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
         ('github.com/gizlet/overeaten', 'v1.4.2', 'overeaten-arm64.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'overeaten', 1024000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'github.com/gizlet/overeaten/v1.4.2/packages/r1/overeaten-arm64.gzl', 1),
         ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2)`,
     ),
+    c.env.DB.prepare(
+      `INSERT OR REPLACE INTO hosted_builds
+        (repo, build, version, tag, status, toml, source, created_by, created_at, expires_at, submitted_at)
+       VALUES
+        ('gizlet.io/kuro/pixel-synth', 1, '0.2.0', 'v0.2.0-dev.1', 'submitted', 'id = "pixel-synth"', 'web', 'usr_kuro', ?1, ?2, ?1),
+        ('gizlet.io/kuro/pixel-synth', 2, '0.3.0', 'v0.3.0', 'submitted', 'id = "pixel-synth"', 'web', 'usr_kuro', ?3, ?4, ?3),
+        ('gizlet.io/kuro/pixel-synth', 3, '0.4.0', 'v0.4.0-dev.3', 'expired', 'id = "pixel-synth"', 'web', 'usr_kuro', ?3, ?3, NULL),
+        ('github.com/gizlet/runtime-godot4', 1, '4.4.0', 'v4.4.0-dev.1', 'submitted', 'id = "runtime-godot4"', 'github-actions', 'github:1003', ?3, ?4, ?3)`,
+    ).bind(now - 2 * 86_400_000, now - 86_400_000, now, now + 86_400_000),
     c.env.DB.prepare(
       `INSERT OR REPLACE INTO comments (id, repo, parent_id, user_id, author_name, author_github, developer, body, created_at, deleted_at)
        VALUES (1, 'github.com/gizlet/overeaten', NULL, 'usr_player', 'Player One', 'player1', 0, 'Runs locked 60fps on R36MAX2!', ?, NULL)`,

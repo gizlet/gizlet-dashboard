@@ -24,6 +24,20 @@ jsonpath "$.gizlets.total" >= 4
 jsonpath "$.blog.total" >= 1
 jsonpath "$.probes" count >= 1
 jsonpath "$.awaiting[0].names['zh-CN']" == "口袋像素合成器"
+jsonpath "$.registrations" count == 7
+jsonpath "$.publishes" count == 7
+jsonpath "$.publishes[*].new_apps" contains 3
+jsonpath "$.publishes[*].releases" contains 2
+jsonpath "$.publishes[*].releases" contains 1
+
+GET {{base}}/api/v1/overview?range=30d
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.range" == "30d"
+jsonpath "$.trend" count == 30
+jsonpath "$.registrations" count == 30
+jsonpath "$.publishes" count == 30
 
 # 2. Gizlets, Marks, Visibility, Operator Notes & Store Featured
 GET {{base}}/api/v1/gizlets?q=overeaten
