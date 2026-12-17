@@ -43,6 +43,8 @@ interface OverviewResponse {
     recent: { id: number; slug: string; title: string; category: string; state: string; updated_at: string }[];
   } | null;
   trend: { day: string; downloads: number; events: number }[];
+  registrations: { day: string; users: number }[] | null;
+  publishes: { day: string; new_apps: number; releases: number }[] | null;
   awaiting: {
     repo: string;
     name: string;
@@ -92,6 +94,18 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
 
   const editorOnly = !session.abilities.gizlets && session.abilities.blog;
   const rangeLabel = t(`overview.range.${range}`);
+  const totalRegistrations = React.useMemo(
+    () => (data?.registrations ?? []).reduce((sum, pt) => sum + pt.users, 0),
+    [data?.registrations],
+  );
+  const totalNewApps = React.useMemo(
+    () => (data?.publishes ?? []).reduce((sum, pt) => sum + pt.new_apps, 0),
+    [data?.publishes],
+  );
+  const totalReleases = React.useMemo(
+    () => (data?.publishes ?? []).reduce((sum, pt) => sum + pt.releases, 0),
+    [data?.publishes],
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -329,6 +343,134 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
           </CardContent>
         </Card>
       </div>
+
+      {/* User Registrations & App Publishes Curves */}
+      {(session.abilities.users || session.abilities.gizlets) && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+          {session.abilities.users && (
+            <Card className={session.abilities.gizlets ? "" : "xl:col-span-2"}>
+              <CardHeader>
+                <div className="min-w-0">
+                  <CardTitle>{t("overview.regChart.title", { range: rangeLabel })}</CardTitle>
+                  <CardDescription>{t("overview.regChart.desc")}</CardDescription>
+                </div>
+                <Badge variant="success" dot className="tnum shrink-0 font-mono">
+                  {t("overview.regChart.total", { n: totalRegistrations.toLocaleString() })}
+                </Badge>
+              </CardHeader>
+              <CardContent className="h-60 pt-4">
+                {isLoading ? (
+                  <div className="grid h-full place-items-center text-xs text-muted-foreground">
+                    {t("overview.chart.loading")}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={data?.registrations ?? []} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="regUsersGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#059669" stopOpacity={0.24} />
+                          <stop offset="95%" stopColor="#059669" stopOpacity={0.01} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                      <XAxis
+                        dataKey="day"
+                        tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
+                        tickFormatter={(v: string) => v.slice(5)}
+                      />
+                      <YAxis width={36} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} allowDecimals={false} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "var(--popover)",
+                          border: "1px solid var(--border)",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                        }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="users"
+                        name={t("overview.regChart.users")}
+                        stroke="#059669"
+                        fill="url(#regUsersGrad)"
+                        strokeWidth={1.8}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {session.abilities.gizlets && (
+            <Card className={session.abilities.users ? "" : "xl:col-span-2"}>
+              <CardHeader>
+                <div className="min-w-0">
+                  <CardTitle>{t("overview.pubChart.title", { range: rangeLabel })}</CardTitle>
+                  <CardDescription>{t("overview.pubChart.desc")}</CardDescription>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant="info" dot className="tnum shrink-0 font-mono">
+                    {t("overview.pubChart.newAppsTotal", { n: totalNewApps.toLocaleString() })}
+                  </Badge>
+                  <Badge variant="violet" dot className="tnum shrink-0 font-mono">
+                    {t("overview.pubChart.releasesTotal", { n: totalReleases.toLocaleString() })}
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="h-60 pt-4">
+                {isLoading ? (
+                  <div className="grid h-full place-items-center text-xs text-muted-foreground">
+                    {t("overview.chart.loading")}
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={data?.publishes ?? []} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="pubReleasesGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#7c3aed" stopOpacity={0.22} />
+                          <stop offset="95%" stopColor="#7c3aed" stopOpacity={0.01} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                      <XAxis
+                        dataKey="day"
+                        tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
+                        tickFormatter={(v: string) => v.slice(5)}
+                      />
+                      <YAxis width={36} tick={{ fontSize: 10, fill: "var(--muted-foreground)" }} allowDecimals={false} />
+                      <Tooltip
+                        contentStyle={{
+                          backgroundColor: "var(--popover)",
+                          border: "1px solid var(--border)",
+                          borderRadius: "6px",
+                          fontSize: "11px",
+                        }}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="releases"
+                        name={t("overview.pubChart.releases")}
+                        stroke="#7c3aed"
+                        fill="url(#pubReleasesGrad)"
+                        strokeWidth={1.8}
+                      />
+                      <Area
+                        type="monotone"
+                        dataKey="new_apps"
+                        name={t("overview.pubChart.newApps")}
+                        stroke="#2563eb"
+                        fillOpacity={0}
+                        strokeWidth={1.8}
+                      />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                )}
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      )}
 
       {/* Role-scoped action queue */}
       {editorOnly ? (

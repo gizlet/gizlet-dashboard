@@ -5,6 +5,7 @@ import { linkProblem, normalizeLinkId } from "../../worker/lib/links.ts";
 import { parseTakedownOptions } from "../../worker/lib/dmca.ts";
 import { validateThresholds } from "../../worker/lib/fame.ts";
 import { parseRepoAddress } from "../../worker/lib/repo.ts";
+import { fillDailySeries, parseOverviewRange, utcDayWindow } from "../../worker/lib/overview.ts";
 import { localizedText } from "../../web/lib/localized.ts";
 
 describe("blog input validation & state transitions", () => {
@@ -146,5 +147,45 @@ describe("short links, DMCA, Fame thresholds & repo addresses", () => {
     assert.equal(localizedText({ en: "Shadow Box", "zh-CN": "影盒" }, "影盒", "en"), "Shadow Box");
     assert.equal(localizedText({}, "Godot 4 Runtime", "zh-CN"), "Godot 4 Runtime");
     assert.equal(localizedText(null, "Godot 4 Runtime", "zh-CN"), "Godot 4 Runtime");
+  });
+
+  it("computes UTC daily overview windows and zero-fills sparse series", () => {
+    assert.deepEqual(parseOverviewRange("7d"), { range: "7d", days: 7 });
+    assert.deepEqual(parseOverviewRange("90d"), { range: "90d", days: 90 });
+    assert.deepEqual(parseOverviewRange("invalid"), { range: "30d", days: 30 });
+    assert.deepEqual(parseOverviewRange(undefined), { range: "30d", days: 30 });
+
+    const win = utcDayWindow(Date.parse("2024-03-02T15:30:45Z"), 7);
+    assert.equal(win.startIso, "2024-02-25T00:00:00.000Z");
+    assert.equal(win.startMs, Date.parse("2024-02-25T00:00:00.000Z"));
+    assert.deepEqual(win.days, [
+      "2024-02-25",
+      "2024-02-26",
+      "2024-02-27",
+      "2024-02-28",
+      "2024-02-29",
+      "2024-03-01",
+      "2024-03-02",
+    ]);
+
+    const series = fillDailySeries(
+      win.days,
+      [
+        { day: "2024-02-24", users: 99 },
+        { day: "2024-02-29", users: 4 },
+        { day: "2024-03-02", users: 7 },
+        { day: "2024-03-03", users: 50 },
+      ],
+      (day, hit) => ({ day, users: hit?.users ?? 0 }),
+    );
+    assert.deepEqual(series, [
+      { day: "2024-02-25", users: 0 },
+      { day: "2024-02-26", users: 0 },
+      { day: "2024-02-27", users: 0 },
+      { day: "2024-02-28", users: 0 },
+      { day: "2024-02-29", users: 4 },
+      { day: "2024-03-01", users: 0 },
+      { day: "2024-03-02", users: 7 },
+    ]);
   });
 });

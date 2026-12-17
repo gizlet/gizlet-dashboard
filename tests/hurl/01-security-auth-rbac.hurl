@@ -859,6 +859,29 @@ HTTP 200
 jsonpath "$.accounts.active_devices_by_client.os" >= 0
 jsonpath "$.http_activity.configured" == true
 jsonpath "$.http_activity.requests_7d" == 120
+jsonpath "$.registrations" count == 7
+jsonpath "$.registrations[6].users" >= 1
+jsonpath "$.publishes" count == 7
+jsonpath "$.publishes[*].new_apps" contains 3
+jsonpath "$.publishes[*].releases" contains 2
+jsonpath "$.publishes[*].releases" contains 1
+
+# Overview RBAC: curator sees app publishes but NEVER user registrations; editor sees neither
+GET {{base}}/api/v1/overview?range=7d
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.registrations" == null
+jsonpath "$.publishes" count == 7
+jsonpath "$.publishes[*].new_apps" contains 3
+
+GET {{base}}/api/v1/overview?range=7d
+Cookie: {{editor_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.registrations" == null
+jsonpath "$.publishes" == null
+
 
 
 

@@ -42,6 +42,8 @@ test.describe("Gizlet Dashboard E2E", () => {
     await expect(page.getByRole("button", { name: "Blog CMS", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Users, Staff & Fame", exact: true })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Gizlets & Featured", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /User Registrations/i })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /App Publishes/i })).toHaveCount(0);
 
     // Direct navigation to admin route redirects to /overview
     await page.goto("/users");
@@ -63,6 +65,11 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.goto("/overview");
     await expect(page.getByRole("heading", { name: "Overview" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Users, Staff & Fame" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "User Registrations (30d)" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "App Publishes (30d)" })).toBeVisible();
+    await page.getByRole("button", { name: "7d", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "User Registrations (7d)" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "App Publishes (7d)" })).toBeVisible();
 
     // Open command palette with Ctrl+K / Meta+K and jump to Gizlets
     await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
@@ -212,6 +219,8 @@ test.describe("Gizlet Dashboard E2E", () => {
 
     await page.goto("/overview");
     await expect(page.getByRole("heading", { name: "总览" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "每日用户注册（近 30 天）" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "每日应用发布（近 30 天）" })).toBeVisible();
     await expect(page.getByText("口袋像素合成器")).toBeVisible();
     await expect(page.getByRole("button", { name: "应用与商店精选", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "博客管理", exact: true })).toBeVisible();
