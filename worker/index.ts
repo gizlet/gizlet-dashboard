@@ -32,7 +32,7 @@ app.use("*", async (c, next) => {
   }
 });
 
-// Reject mutating API requests during brief cutover read-only maintenance.
+// Reject mutating API requests during brief read-only maintenance.
 app.use("/api/*", async (c, next) => {
   if (c.env.READ_ONLY_MAINTENANCE === "1" && c.req.method !== "GET" && c.req.method !== "HEAD") {
     return apiError(c, 503, "maintenance", "Service is in brief read-only maintenance");
