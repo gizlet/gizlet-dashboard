@@ -252,13 +252,20 @@ moderationRoutes.delete("/api/v1/comments/:id{[0-9]{1,15}}", (c) =>
     if (!existing) return apiError(c, 404, "not_found", "no such comment");
 
     const nowDate = new Date();
-    await withTransaction(pool, async (client) => {
-      await client.query("UPDATE comments SET deleted_at = $1, body = '' WHERE id = $2", [nowDate, id]);
+    const deleted = await withTransaction(pool, async (client) => {
+      await client.query("SELECT 1 FROM gizlets WHERE repo = $1 FOR UPDATE", [existing.repo]);
+      const delRes = await client.query(
+        "UPDATE comments SET deleted_at = $1, body = '' WHERE id = $2 AND deleted_at IS NULL",
+        [nowDate, id],
+      );
+      if ((delRes.rowCount ?? 0) === 0) return false;
       await client.query(
         "UPDATE gizlets SET comment_count = (SELECT COUNT(*)::integer FROM comments WHERE repo = $1 AND deleted_at IS NULL) WHERE repo = $1",
         [existing.repo],
       );
+      return true;
     });
+    if (!deleted) return apiError(c, 404, "not_found", "no such comment");
 
     logEvent(c.env, c.executionCtx, {
       action: "uncomment",
