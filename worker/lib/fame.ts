@@ -174,6 +174,10 @@ const FLAME = `fame_base
 const STILL_SHOWN =
   "EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = fame_records.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')";
 
+async function lockFameRepo(exec: PgExecutor, repo: string): Promise<void> {
+  await exec.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`fame:${repo}`]);
+}
+
 async function recountFlame(exec: PgExecutor, repo: string): Promise<void> {
   await exec.query(`UPDATE gizlets SET flame = ${FLAME} WHERE repo = $1`, [repo]);
 }
@@ -277,6 +281,7 @@ export async function recordEvent(env: PgEnv, e: NewEvent): Promise<Outcome | nu
   }
 
   return withTransaction(env, async (client) => {
+    await lockFameRepo(client, g.repo);
     const written = await queryOne<{ id: number; outcome: Outcome }>(client, insertSql, insertParams);
     if (written) {
       await insertFameRecord(client, season, verdict.kind!, g, actor?.id ?? null, written.id, dayOf(now), nowDate);
@@ -391,6 +396,7 @@ async function rejudge(
     }
 
     const writtenOutcome = await withTransaction(env, async (client) => {
+      await lockFameRepo(client, g.repo);
       const written = await queryOne<{ outcome: Outcome }>(client, verdictSql, verdictParams);
       await insertFameRecord(client, season, verdict.kind!, g, userId, e.id, creditDay(season, toMs(e.created_at), now), nowDate, e.id);
       await recountFlame(client, g.repo);
@@ -601,6 +607,11 @@ async function settleSeason(env: PgEnv, pool: Pool, season: SeasonRow): Promise<
       );
     }
     await client.query("UPDATE seasons SET settled_at = $1 WHERE number = $2 AND settled_at IS NULL", [new Date(), season.number]);
+    await client.query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('fame:' || repo, 0))
+         FROM (SELECT DISTINCT repo FROM fame_records WHERE season = $1 ORDER BY repo) r`,
+      [season.number],
+    );
     await client.query(`UPDATE gizlets SET flame = ${FLAME} WHERE repo IN (SELECT DISTINCT repo FROM fame_records WHERE season = $1)`, [season.number]);
   });
 }
