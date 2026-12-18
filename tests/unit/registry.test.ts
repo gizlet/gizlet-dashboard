@@ -9,6 +9,8 @@ import { servePGlite } from "../../scripts/pg-server.ts";
 import { writeAudit, listAuditLogs } from "../../worker/audit.ts";
 import { app } from "../../worker/index.ts";
 import { attachTestPool, type PgEnv } from "../../worker/lib/pg.ts";
+import { setFeatured } from "../../worker/lib/blog.ts";
+import { recordTakedown, reverseTakedownById } from "../../worker/lib/dmca.ts";
 import { reportInfected, setVisibility } from "../../worker/lib/registry.ts";
 import type { Env } from "../../worker/env.ts";
 
@@ -180,6 +182,78 @@ describe("registry atomic security regressions (PGlite)", () => {
       assert.equal(logs[0]!.before, null);
       assert.deepEqual(logs[0]!.after, { id: 42, body: "Verified" });
       assert.equal(logs[0]!.ip, "203.0.113.5");
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("serializes takedown strike recount and reversal under concurrent owner mutations", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date();
+      for (const name of ["app-a", "app-b", "app-c"]) {
+        await pg.pool.query(
+          `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, latest_tag, version, visibility, created_at, updated_at, checked_at)
+           VALUES ($1, 'acme', $2, $2, $2, 'app', 'game', 'v1.0.0', '1.0.0', 'listed', $3, $3, $3)`,
+          [`github.com/acme/${name}`, name, now],
+        );
+      }
+      const results = await Promise.all(
+        ["app-a", "app-b", "app-c"].map((name) =>
+          recordTakedown(
+            pg.env,
+            { repo: `github.com/acme/${name}`, owner: "acme" },
+            { kind: "dmca", visibility: "unpublished", claimant: "Rights", reference: `ref-${name}`, reason: "DMCA", actor: "admin" },
+          ),
+        ),
+      );
+      const strikeRow = (
+        await pg.pool.query<{ strike_count: number; blocked_at: Date | null }>(
+          "SELECT strike_count, blocked_at FROM infringer_strikes WHERE owner_key = 'github:acme'",
+        )
+      ).rows[0]!;
+      assert.equal(strikeRow.strike_count, 3);
+      assert.ok(strikeRow.blocked_at !== null, "3 active DMCA strikes must mark owner as repeat infringer");
+
+      const rev = await reverseTakedownById(pg.env, results[0]!.id, "counter-notice");
+      assert.ok(rev);
+      assert.equal(rev.strikeCount, 2);
+      assert.equal(rev.repeatInfringer, false);
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("serializes concurrent setFeatured replacements without leaving duplicate or merged rows", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date();
+      const postIds: number[] = [];
+      for (const slug of ["p1", "p2", "p3", "p4"]) {
+        const row = (
+          await pg.pool.query<{ id: number }>(
+            `INSERT INTO blog_posts (slug, title, summary, body, source_locale, translation_key, category, tags, format, revision, created_at, updated_at, created_by, updated_by)
+             VALUES ($1, $1, '', '', 'en', 'k', 'news', ARRAY[]::text[], 'markdown', 1, $2, $2, 'admin', 'admin') RETURNING id`,
+            [slug, now],
+          )
+        ).rows[0]!;
+        postIds.push(Number(row.id));
+      }
+      const listA = [postIds[0]!, postIds[1]!];
+      const listB = [postIds[2]!, postIds[3]!];
+      await Promise.all([setFeatured(pg.env, listA), setFeatured(pg.env, listB)]);
+      const rows = (
+        await pg.pool.query<{ post_id: number; position: number }>(
+          "SELECT post_id, position FROM blog_featured ORDER BY position, post_id",
+        )
+      ).rows;
+      const finalIds = rows.map((r) => Number(r.post_id));
+      const positions = rows.map((r) => Number(r.position));
+      assert.deepEqual(positions, [0, 1]);
+      assert.ok(
+        JSON.stringify(finalIds) === JSON.stringify(listA) || JSON.stringify(finalIds) === JSON.stringify(listB),
+        `expected exact atomic replacement (either ${listA} or ${listB}), got ${finalIds}`,
+      );
     } finally {
       await pg.close();
     }

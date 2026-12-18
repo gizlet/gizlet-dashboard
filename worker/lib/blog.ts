@@ -420,7 +420,8 @@ export async function featuredIds(env: PgEnv): Promise<number[]> {
 }
 
 export async function setFeatured(env: PgEnv, ids: readonly number[]): Promise<number[]> {
-  await withTransaction(env, async (client) => {
+  return withTransaction(env, async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('blog_featured', 0))");
     await client.query("DELETE FROM blog_featured");
     if (ids.length) {
       await client.query(
@@ -431,8 +432,9 @@ export async function setFeatured(env: PgEnv, ids: readonly number[]): Promise<n
         [[...ids]],
       );
     }
+    const rows = await queryAll<{ post_id: number }>(client, "SELECT post_id FROM blog_featured ORDER BY position, post_id");
+    return rows.map((r) => r.post_id);
   });
-  return featuredIds(env);
 }
 
 const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());

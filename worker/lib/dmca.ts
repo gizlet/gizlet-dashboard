@@ -97,6 +97,10 @@ export async function ownerKeyForGizlet(
   return ownerKeyForGithub(g.owner);
 }
 
+async function lockOwner(exec: PgExecutor, ownerKey: string): Promise<void> {
+  await exec.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`dmca:${ownerKey}`]);
+}
+
 async function syncStrikes(exec: PgExecutor, ownerKey: string, now: Date): Promise<number> {
   const row = await queryOne<{ strike_count: number }>(
     exec,
@@ -160,6 +164,7 @@ export async function recordTakedown(
   const nowDate = fromMs(now);
   return withTransaction(env, async (client) => {
     const ownerKey = await ownerKeyForGizlet(env, g, client);
+    await lockOwner(client, ownerKey);
     const inserted = await queryOne<{ id: number }>(
       client,
       `INSERT INTO takedowns (repo, owner_key, kind, visibility, claimant, reference, reason, actor, created_at)
@@ -189,6 +194,7 @@ export async function clearTakedown(
   const nowDate = new Date();
   return withTransaction(env, async (client) => {
     const ownerKey = await ownerKeyForGizlet(env, g, client);
+    await lockOwner(client, ownerKey);
     await client.query(
       "UPDATE gizlets SET takedown_kind = NULL, takedown_reference = NULL, takedown_claimant = NULL, takedown_at = NULL WHERE repo = $1",
       [g.repo],
@@ -211,6 +217,7 @@ export async function reverseTakedownById(
   return withTransaction(env, async (client) => {
     const existing = await queryOne<RawTakedownRow>(client, "SELECT * FROM takedowns WHERE id = $1", [id]);
     if (!existing || existing.reversed_at !== null) return null;
+    await lockOwner(client, existing.owner_key);
 
     const reversed = await queryOne<RawTakedownRow>(
       client,

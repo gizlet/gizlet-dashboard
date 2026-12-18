@@ -164,6 +164,8 @@ jobs:
         run: pnpm build
       - name: Migrate dedicated dashboard Postgres schema
         run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts migrate
+      - name: Verify dashboard backfill and identity sequences before cutover
+        run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts verify-cutover
       - name: Deploy Worker
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
