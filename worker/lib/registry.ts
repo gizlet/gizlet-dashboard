@@ -2,7 +2,7 @@ import type { Env } from "../env.ts";
 import { clearTakedown } from "./dmca.ts";
 import { listingState, localAuthorCheck, noteListing, type Actor } from "./fame.ts";
 import { asJson, markExploreFacetsDirty, pgWrite, queryAll, queryExec, queryOne, withTransaction, type PgEnv } from "./pg.ts";
-import { deletePrefix, packagesPrefix, pruneRevisions, TAINTED_LINEAGE_CTE } from "./r2.ts";
+import { assetsPrefix, deletePrefix, packagesPrefix, pruneRevisions, TAINTED_LINEAGE_CTE } from "./r2.ts";
 import { rescore } from "./score.ts";
 
 export type Visibility = "published" | "listed" | "unpublished" | "blocked";
@@ -289,10 +289,26 @@ export async function reportInfected(
     });
   }
 
-  // Delete mirrored package prefixes, roll back stable_tag if broken, and rescore each affected repo
+  // Delete mirrored package & asset prefixes (plus recorded release_assets objects), roll back stable_tag if broken, and rescore each affected repo
+  const assetObjs = await queryAll<{ object: string }>(
+    pool,
+    `SELECT a.object FROM release_assets a
+      WHERE a.object IS NOT NULL
+        AND (a.sha256 IN (SELECT sha256 FROM infected)
+             OR (a.repo, a.tag, a.revision) IN (
+               SELECT u.repo, u.tag, u.revision
+                 FROM unnest($1::text[], $2::text[], $3::integer[]) AS u(repo, tag, revision)
+             ))`,
+    [affected.map((a) => a.repo), affected.map((a) => a.tag), affected.map((a) => a.revision)],
+  );
+  if (assetObjs.length) {
+    await env.BUCKET.delete([...new Set(assetObjs.map((a) => a.object))]).catch(() => {});
+  }
+
   const repos = [...new Set(affected.map((a) => a.repo))];
   for (const item of affected) {
     await deletePrefix(env, packagesPrefix(item.repo, item.tag, item.revision)).catch(() => {});
+    await deletePrefix(env, assetsPrefix(item.repo, item.tag, item.revision)).catch(() => {});
     await pruneRevisions(env, item.repo, item.tag, item.revision).catch(() => {});
   }
 

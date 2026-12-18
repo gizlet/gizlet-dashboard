@@ -177,5 +177,7 @@ jobs:
           vars=()
           if [[ -n "$BOOTSTRAP_ADMINS" ]]; then vars+=(--var "BOOTSTRAP_ADMINS:$BOOTSTRAP_ADMINS"); fi
           pnpm exec wrangler deploy --minify --secrets-file "$secrets" "${vars[@]}"
+      - name: Record verified cutover completion after deploy
+        run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts mark-cutover-complete
       - name: Smoke test production
         run: hurl --test --retry 10 --retry-interval 3000 --variable "run=$(date +%s)" tests/prod/*.hurl

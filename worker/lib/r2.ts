@@ -2,6 +2,8 @@ import type { Env } from "../env.ts";
 
 export const packagesRoot = (repo: string, tag: string) => `${repo}/${tag}/packages/`;
 export const packagesPrefix = (repo: string, tag: string, revision: number) => `${packagesRoot(repo, tag)}r${revision}/`;
+export const assetsRoot = (repo: string, tag: string) => `${repo}/${tag}/assets/`;
+export const assetsPrefix = (repo: string, tag: string, revision: number) => `${assetsRoot(repo, tag)}r${revision}/`;
 
 export async function deletePrefix(env: Pick<Env, "BUCKET">, prefix: string): Promise<void> {
   for (;;) {

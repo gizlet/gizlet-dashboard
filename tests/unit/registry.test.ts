@@ -336,9 +336,83 @@ describe("registry atomic security regressions (PGlite)", () => {
       ).rows[0]!;
       assert.ok(Number(nextNote.id) > 17, `expected next note id > 17, got ${nextNote.id}`);
 
+      // Pre-cutover verifyCutoverReady (recordMarker=false) must STILL detect late legacy D1 writes
+      d1Counts.audit_logs = { cnt: 3, max_id: 99 };
+      await assert.rejects(
+        () => verifyCutoverReady(pg.pool, fakeD1, { recordMarker: false }),
+        /backfill incomplete/,
+      );
+
+      // Once final backfill catches up and cutover completes (recordMarker=true), marker is persisted
+      d1Counts.audit_logs = { cnt: 2, max_id: Number(nextAudit.id) };
+      d1Counts.operator_notes = { cnt: 2, max_id: Number(nextNote.id) };
+      await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true });
+
       // Deleting a note post-cutover does not falsely fail verifyCutoverReady
       await pg.pool.query("DELETE FROM dashboard.operator_notes WHERE id = 17");
       await verifyCutoverReady(pg.pool, fakeD1);
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("reportInfected deletes current revision release assets prefix and recorded asset objects", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date();
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, latest_tag, stable_tag, version, visibility, created_at, updated_at, checked_at)
+         VALUES ('github.com/acme/asset-app', 'acme', 'asset-app', 'asset-app', 'AssetApp', 'app', 'game', 'v1.0.0', 'v1.0.0', '1.0.0', 'listed', $1, $1, $1)`,
+        [now],
+      );
+      await pg.pool.query(
+        `INSERT INTO releases (repo, tag, version, status, revision, spec_json, mirrored, published_at, updated_at, scan, source)
+         VALUES ('github.com/acme/asset-app', 'v1.0.0', '1.0.0', 'ready', 2, '{}'::jsonb, true, $1, $1, NULL, 'github')`,
+        [now],
+      );
+      await pg.pool.query(
+        `INSERT INTO packages (repo, tag, file, target, tier, entry, size, sha256, object, revision)
+         VALUES ('github.com/acme/asset-app', 'v1.0.0', 'app.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'app', 100, 'pkg_hash', 'github.com/acme/asset-app/v1.0.0/packages/r2/app.gzl', 2)`,
+      );
+      await pg.pool.query(
+        `INSERT INTO release_assets (repo, tag, name, mount, file, size, sha256, object, revision)
+         VALUES ('github.com/acme/asset-app', 'v1.0.0', 'audio', 'assets/audio', 'audio.gzla', 200, 'asset_hash', 'github.com/acme/asset-app/v1.0.0/assets/r2/audio.gzla', 2)`,
+      );
+
+      const stored = new Set([
+        "github.com/acme/asset-app/v1.0.0/packages/r2/app.gzl",
+        "github.com/acme/asset-app/v1.0.0/assets/r2/audio.gzla",
+        "github.com/acme/asset-app/v1.0.0/assets/r2/extra.gzla",
+      ]);
+      const deletedR2Keys: string[] = [];
+      const bucket = {
+        async list({ prefix }: { prefix?: string } = {}) {
+          const objects = [...stored]
+            .filter((k) => !prefix || k.startsWith(prefix))
+            .map((key) => ({ key }));
+          return { objects, truncated: false, delimitedPrefixes: [] };
+        },
+        async delete(keys: string | string[]) {
+          for (const k of Array.isArray(keys) ? keys : [keys]) {
+            deletedR2Keys.push(k);
+            stored.delete(k);
+          }
+        },
+      } as unknown as R2Bucket;
+
+      const mirror = { async send() {} } as unknown as Queue;
+      const testEnv = attachTestPool({ ...pg.env, BUCKET: bucket, MIRROR: mirror }, pg.pool);
+
+      const outcome = await reportInfected(
+        testEnv,
+        { repo: "github.com/acme/asset-app", tag: "v1.0.0", revision: 2 },
+        JSON.stringify({ engine: "ClamAV" }),
+        "malware detected",
+      );
+      assert.equal(outcome.matched, true);
+      assert.equal(stored.size, 0, `expected all infected package and asset objects deleted, remaining: ${[...stored]}`);
+      assert.ok(deletedR2Keys.includes("github.com/acme/asset-app/v1.0.0/assets/r2/audio.gzla"));
+      assert.ok(deletedR2Keys.includes("github.com/acme/asset-app/v1.0.0/assets/r2/extra.gzla"));
     } finally {
       await pg.close();
     }

@@ -1,9 +1,10 @@
 // Postgres migrations for the isolated `dashboard` schema + backfill verification + local PGlite fixture server.
 //
-//   node scripts/pg.ts migrate            # apply pending migrations/pg/*.sql to $DASHBOARD_DATABASE_URL (or $DATABASE_URL)
-//   node scripts/pg.ts backfill-d1        # idempotently backfill audit_logs & operator_notes from legacy D1 preserving IDs
-//   node scripts/pg.ts verify-cutover     # verify dashboard tables, identity sequences, and legacy D1 parity before deploy
-//   node scripts/pg.ts verify-local       # verify migrations/pg/*.sql on ephemeral PGlite (CI check)
+//   node scripts/pg.ts migrate               # apply pending migrations/pg/*.sql to $DASHBOARD_DATABASE_URL (or $DATABASE_URL)
+//   node scripts/pg.ts backfill-d1           # idempotently backfill audit_logs & operator_notes from legacy D1 preserving IDs
+//   node scripts/pg.ts verify-cutover        # verify dashboard tables, identity sequences, and legacy D1 parity before deploy
+//   node scripts/pg.ts mark-cutover-complete # record __d1_backfill_verified AFTER the new Neon Worker is live and D1 writes stopped
+//   node scripts/pg.ts verify-local          # verify migrations/pg/*.sql on ephemeral PGlite (CI check)
 //   node scripts/pg.ts init-local         # load tests/fixtures/pg-schema.sql into local PGlite
 //   node scripts/pg.ts serve <port> [dir] # PGlite over TCP with pg_trgm enabled
 //
@@ -176,7 +177,9 @@ async function backfillFromLegacyD1(pool: pg.Pool): Promise<void> {
 export async function verifyCutoverReady(
   pool: pg.Pool,
   queryD1: typeof queryLegacyD1 = queryLegacyD1,
+  options: { recordMarker?: boolean } = {},
 ): Promise<void> {
+  const { recordMarker = false } = options;
   const checks = [
     { table: "dashboard.audit_logs" as const, d1Table: "audit_logs" },
     { table: "dashboard.operator_notes" as const, d1Table: "operator_notes" },
@@ -239,10 +242,12 @@ export async function verifyCutoverReady(
     }
   }
 
-  if (!alreadyVerified && checkedLegacyD1) {
+  // Only record permanent cutover completion when explicitly instructed (post-deploy, once D1 writes are stopped).
+  if (recordMarker && !alreadyVerified && checkedLegacyD1) {
     await pool.query(
       `INSERT INTO dashboard._migrations (name) VALUES ('__d1_backfill_verified') ON CONFLICT (name) DO NOTHING`,
     );
+    console.log("recorded dashboard.__d1_backfill_verified cutover completion marker");
   }
 }
 
@@ -355,7 +360,8 @@ if (command === "migrate") {
   try {
     await migrateDashboard(pool);
     await backfillFromLegacyD1(pool);
-    await verifyCutoverReady(pool);
+    // Verify parity without setting the permanent cutover marker; late D1 writes before cutover must still be caught.
+    await verifyCutoverReady(pool, queryLegacyD1, { recordMarker: false });
   } finally {
     await pool.end();
   }
@@ -364,7 +370,16 @@ if (command === "migrate") {
   if (!url) throw new Error("DASHBOARD_DATABASE_URL (or DATABASE_URL) is not set");
   const pool = new pg.Pool({ connectionString: url, max: 1 });
   try {
-    await verifyCutoverReady(pool);
+    await verifyCutoverReady(pool, queryLegacyD1, { recordMarker: false });
+  } finally {
+    await pool.end();
+  }
+} else if (command === "mark-cutover-complete") {
+  const url = process.env.DASHBOARD_DATABASE_URL || process.env.DATABASE_URL;
+  if (!url) throw new Error("DASHBOARD_DATABASE_URL (or DATABASE_URL) is not set");
+  const pool = new pg.Pool({ connectionString: url, max: 1 });
+  try {
+    await verifyCutoverReady(pool, queryLegacyD1, { recordMarker: true });
   } finally {
     await pool.end();
   }
@@ -382,7 +397,7 @@ if (command === "migrate") {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 } else {
-  console.error("usage: node scripts/pg.ts migrate | backfill-d1 | verify-cutover | verify-local | init-local | serve <port> [dir]");
+  console.error("usage: node scripts/pg.ts migrate | backfill-d1 | verify-cutover | mark-cutover-complete | verify-local | init-local | serve <port> [dir]");
   process.exit(2);
 }
 }
