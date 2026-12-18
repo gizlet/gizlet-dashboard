@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { Pool } from "pg";
-import { backfillRows, verifyCutoverReady } from "../../scripts/pg.ts";
+import { backfillRows, getCutoverStatus, verifyCutoverReady } from "../../scripts/pg.ts";
 import { servePGlite } from "../../scripts/pg-server.ts";
 import { writeAudit, listAuditLogs } from "../../worker/audit.ts";
 import { app } from "../../worker/index.ts";
@@ -297,10 +297,18 @@ describe("registry atomic security regressions (PGlite)", () => {
         audit_logs: [legacyAudit],
         operator_notes: [legacyNote],
       };
-      const fakeD1 = async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
+      const fakeD1 = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> => {
+        if (sql.includes("SELECT 1 AS ok")) return [{ ok: 1 } as unknown as T];
         const tbl = sql.includes("operator_notes") ? "operator_notes" : "audit_logs";
-        return d1RowsByTable[tbl] as unknown as T[];
+        const afterId = Number(params[0] ?? 0);
+        const limit = Number(params[1] ?? 500);
+        return d1RowsByTable[tbl]!
+          .filter((r) => Number(r.id) > afterId)
+          .sort((a, b) => Number(a.id) - Number(b.id))
+          .slice(0, limit) as unknown as T[];
       };
+
+      assert.equal(await getCutoverStatus(pg.pool, fakeD1), "pending");
 
       // Before backfill: verifyCutoverReady must block deployment
       await assert.rejects(
@@ -347,9 +355,10 @@ describe("registry atomic security regressions (PGlite)", () => {
         /parity mismatch/,
       );
 
-      // Once legacy D1 had no late un-migrated writes, post-deploy mark-cutover-complete records marker
+      // Once legacy D1 had no late un-migrated writes, frozen mark-cutover-complete records marker
       d1RowsByTable.audit_logs = [legacyAudit];
       await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true });
+      assert.equal(await getCutoverStatus(pg.pool, fakeD1), "done");
 
       // Deleting a note post-cutover does not falsely fail verifyCutoverReady
       await pg.pool.query("DELETE FROM dashboard.operator_notes WHERE id = 17");

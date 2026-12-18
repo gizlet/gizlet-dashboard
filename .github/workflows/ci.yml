@@ -164,8 +164,44 @@ jobs:
         run: pnpm build
       - name: Migrate dedicated dashboard Postgres schema
         run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts migrate
-      - name: Verify dashboard backfill and identity sequences before cutover
-        run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts verify-cutover
+      - name: Freeze writes and complete one-time D1 cutover (if pending)
+        run: |
+          status="$(node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts cutover-status)"
+          echo "dashboard D1 cutover status: $status"
+          if [[ "$status" == "pending" ]]; then
+            # Replace the live D1-backed Worker with a zero-binding 503 stub so neither D1 nor Postgres
+            # can accept writes during drain, final backfill, sequence sync, and full-row parity check.
+            maint="$RUNNER_TEMP/dashboard-maintenance"
+            mkdir -p "$maint"
+            cat > "$maint/worker.js" <<'EOF'
+          export default {
+            async fetch() {
+              return new Response(
+                JSON.stringify({ error: { code: "maintenance", message: "Dashboard database migration in progress" } }),
+                { status: 503, headers: { "content-type": "application/json", "retry-after": "120", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" } },
+              );
+            },
+          };
+          EOF
+            cat > "$maint/wrangler.json" <<'EOF'
+          {
+            "name": "gizlet-dashboard",
+            "main": "worker.js",
+            "compatibility_date": "2026-11-20",
+            "workers_dev": false,
+            "preview_urls": false,
+            "routes": [{ "pattern": "dashboard.gizlet.io", "custom_domain": true }]
+          }
+          EOF
+            pnpm exec wrangler deploy --config "$maint/wrangler.json"
+            # Allow in-flight legacy D1 Worker isolates to finish before taking the final snapshot.
+            sleep 15
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts backfill-d1
+            # Verify full-column row parity & IDENTITY sequences while still frozen on the 503 stub.
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts mark-cutover-complete
+          else
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts verify-cutover
+          fi
       - name: Deploy Worker
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
@@ -177,7 +213,5 @@ jobs:
           vars=()
           if [[ -n "$BOOTSTRAP_ADMINS" ]]; then vars+=(--var "BOOTSTRAP_ADMINS:$BOOTSTRAP_ADMINS"); fi
           pnpm exec wrangler deploy --minify --secrets-file "$secrets" "${vars[@]}"
-      - name: Record verified cutover completion after deploy
-        run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts mark-cutover-complete
       - name: Smoke test production
         run: hurl --test --retry 10 --retry-interval 3000 --variable "run=$(date +%s)" tests/prod/*.hurl

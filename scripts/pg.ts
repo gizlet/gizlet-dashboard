@@ -1,16 +1,18 @@
 // Postgres migrations for the isolated `dashboard` schema + backfill verification + local PGlite fixture server.
 //
 //   node scripts/pg.ts migrate               # apply pending migrations/pg/*.sql to $DASHBOARD_DATABASE_URL (or $DATABASE_URL)
-//   node scripts/pg.ts backfill-d1           # idempotently backfill audit_logs & operator_notes from legacy D1 preserving IDs
-//   node scripts/pg.ts verify-cutover        # verify dashboard tables, identity sequences, and legacy D1 parity before deploy
-//   node scripts/pg.ts mark-cutover-complete # record __d1_backfill_verified AFTER the new Neon Worker is live and D1 writes stopped
+//   node scripts/pg.ts cutover-status        # print 'done' or 'pending' for the one-time legacy D1 -> dashboard cutover
+//   node scripts/pg.ts backfill-d1           # idempotently backfill audit_logs & operator_notes from frozen legacy D1 preserving IDs
+//   node scripts/pg.ts verify-cutover        # verify dashboard tables, identity sequences, and legacy D1 row-level parity
+//   node scripts/pg.ts mark-cutover-complete # verify parity while writes are frozen and record __d1_backfill_verified
 //   node scripts/pg.ts verify-local          # verify migrations/pg/*.sql on ephemeral PGlite (CI check)
 //   node scripts/pg.ts init-local         # load tests/fixtures/pg-schema.sql into local PGlite
 //   node scripts/pg.ts serve <port> [dir] # PGlite over TCP with pg_trgm enabled
 //
 // `migrate` strictly owns ONLY the `dashboard` schema and refuses to touch `public`.
 import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import pg from "pg";
@@ -41,10 +43,12 @@ function assertDashboardSchemaOnly(name: string, sql: string): void {
 
 const LEGACY_DASHBOARD_D1_ID = process.env.LEGACY_DASHBOARD_D1_ID || "6a8ef7c9-1b0b-43e8-8e1b-64c065fca4d1";
 
-async function queryLegacyD1<T extends Record<string, unknown>>(sql: string): Promise<T[] | null> {
+async function queryLegacyD1<T extends Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[] | null> {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   const token = process.env.CLOUDFLARE_API_TOKEN;
-  if (!accountId || !token) return null;
+  if (!accountId || !token) {
+    throw new Error("CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN are required to query legacy gizlet-dashboard D1");
+  }
   const res = await fetch(
     `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(LEGACY_DASHBOARD_D1_ID)}/query`,
     {
@@ -53,7 +57,7 @@ async function queryLegacyD1<T extends Record<string, unknown>>(sql: string): Pr
         authorization: `Bearer ${token}`,
         "content-type": "application/json",
       },
-      body: JSON.stringify({ sql }),
+      body: JSON.stringify(params.length ? { sql, params } : { sql }),
     },
   );
   if (res.status === 404) return null; // Legacy D1 retired after soak period
@@ -64,6 +68,48 @@ async function queryLegacyD1<T extends Record<string, unknown>>(sql: string): Pr
     throw new Error(`Legacy D1 query failed (${res.status}): ${JSON.stringify(json.errors ?? json)}`);
   }
   return json.result?.[0]?.results ?? [];
+}
+
+async function fetchAllLegacyD1(
+  queryD1: typeof queryLegacyD1,
+  table: "audit_logs" | "operator_notes",
+): Promise<Record<string, unknown>[] | null> {
+  const out: Record<string, unknown>[] = [];
+  let afterId = 0;
+  const pageSize = 500;
+  for (;;) {
+    const page = await queryD1<Record<string, unknown>>(
+      `SELECT * FROM ${table} WHERE id > ? ORDER BY id ASC LIMIT ?`,
+      [afterId, pageSize],
+    );
+    if (page === null) return null;
+    out.push(...page);
+    if (page.length < pageSize) return out;
+    const lastId = Number(page[page.length - 1]?.id ?? 0);
+    if (lastId <= afterId) return out;
+    afterId = lastId;
+  }
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "null";
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      parsed = value;
+    }
+  }
+  const sort = (v: unknown): unknown => {
+    if (v === null || typeof v !== "object") return v;
+    if (Array.isArray(v)) return v.map(sort);
+    const rec = v as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const k of Object.keys(rec).sort()) sorted[k] = sort(rec[k]);
+    return sorted;
+  };
+  return JSON.stringify(sort(parsed));
 }
 
 function parseJsonOrNull(value: unknown): string | null {
@@ -165,13 +211,24 @@ export async function backfillRows(
 }
 
 async function backfillFromLegacyD1(pool: pg.Pool): Promise<void> {
-  const audits = await queryLegacyD1<Record<string, unknown>>("SELECT * FROM audit_logs ORDER BY id ASC");
-  const notes = await queryLegacyD1<Record<string, unknown>>("SELECT * FROM operator_notes ORDER BY id ASC");
+  const audits = await fetchAllLegacyD1(queryLegacyD1, "audit_logs");
+  const notes = await fetchAllLegacyD1(queryLegacyD1, "operator_notes");
   if (audits === null || notes === null) {
-    throw new Error("CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN must be set and legacy gizlet-dashboard D1 must be reachable for backfill-d1");
+    console.log("legacy gizlet-dashboard D1 not found (retired); nothing to backfill");
+    return;
   }
   await backfillRows(pool, audits, notes);
   console.log(`backfilled legacy D1 -> dashboard schema (audit_logs=${audits.length}, operator_notes=${notes.length})`);
+}
+
+export async function getCutoverStatus(pool: pg.Pool, queryD1: typeof queryLegacyD1 = queryLegacyD1): Promise<"done" | "pending"> {
+  const marker = await pool.query<{ name: string }>(
+    `SELECT name FROM dashboard._migrations WHERE name = '__d1_backfill_verified'`,
+  );
+  if (marker.rows.length > 0) return "done";
+  const probe = await queryD1<{ ok: number }>("SELECT 1 AS ok");
+  if (probe === null) return "done"; // Legacy D1 already retired / never existed
+  return "pending";
 }
 
 export async function verifyCutoverReady(
@@ -219,16 +276,12 @@ export async function verifyCutoverReady(
     return;
   }
 
-  // Row-by-row identity and content parity against legacy D1 (catches both missing late writes
-  // and ID collisions where a post-deploy Postgres row reused a late legacy D1 ID).
-  const d1Audits = await queryD1<Record<string, unknown>>(
-    "SELECT id, created_at, actor_user_id, actor_email, actor_type, action, target_type, target_id, reason FROM audit_logs ORDER BY id ASC",
-  );
-  const d1Notes = await queryD1<Record<string, unknown>>(
-    "SELECT id, target_type, target_id, author_user_id, author_name, body, created_at FROM operator_notes ORDER BY id ASC",
-  );
+  // Row-by-row identity and full-column content parity against legacy D1 (catches both missing late writes
+  // and ID collisions where a Postgres row reused a late legacy D1 ID).
+  const d1Audits = await fetchAllLegacyD1(queryD1, "audit_logs");
+  const d1Notes = await fetchAllLegacyD1(queryD1, "operator_notes");
   if (d1Audits === null || d1Notes === null) {
-    console.log("verified dashboard IDENTITY sequences; legacy D1 skipped/retired");
+    console.log("verified dashboard IDENTITY sequences; legacy D1 retired");
     return;
   }
 
@@ -240,12 +293,17 @@ export async function verifyCutoverReady(
         actor_user_id: string | null;
         actor_email: string | null;
         actor_type: string;
+        actor_roles: unknown;
         action: string;
         target_type: string;
         target_id: string;
+        before_json: unknown;
+        after_json: unknown;
         reason: string | null;
+        ip: string | null;
+        user_agent: string | null;
       }>(
-        "SELECT id::text AS id, created_at, actor_user_id, actor_email, actor_type, action, target_type, target_id, reason FROM dashboard.audit_logs",
+        "SELECT id::text AS id, created_at, actor_user_id, actor_email, actor_type, actor_roles, action, target_type, target_id, before_json, after_json, reason, ip, user_agent FROM dashboard.audit_logs",
       )
     ).rows.map((r) => [Number(r.id), r]),
   );
@@ -268,7 +326,12 @@ export async function verifyCutoverReady(
       pgRow.actor_type !== String(d1.actor_type ?? "session") ||
       (pgRow.actor_user_id ?? null) !== (d1.actor_user_id ?? null) ||
       (pgRow.actor_email ?? null) !== (d1.actor_email ?? null) ||
-      (pgRow.reason ?? null) !== (d1.reason ?? null)
+      (pgRow.reason ?? null) !== (d1.reason ?? null) ||
+      (pgRow.ip ?? null) !== (d1.ip ?? null) ||
+      (pgRow.user_agent ?? null) !== (d1.user_agent ?? null) ||
+      canonicalJson(pgRow.actor_roles) !== canonicalJson(parseRolesJson(d1.actor_roles)) ||
+      canonicalJson(pgRow.before_json) !== canonicalJson(parseJsonOrNull(d1.before_json)) ||
+      canonicalJson(pgRow.after_json) !== canonicalJson(parseJsonOrNull(d1.after_json))
     ) {
       throw new Error(
         `dashboard.audit_logs parity mismatch on id=${id}: legacy D1 row does not match Postgres row (possible un-frozen late D1 write / ID collision).`,
@@ -418,7 +481,7 @@ async function verifyLocal(): Promise<void> {
   }
 }
 
-const isMain = process.argv[1] && new URL(`file://${process.argv[1]}`).href === import.meta.url;
+const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 if (isMain) {
 const [command, arg, dir] = process.argv.slice(2);
 if (command === "migrate") {
@@ -428,6 +491,15 @@ if (command === "migrate") {
   try {
     const applied = await migrateDashboard(pool);
     console.log(applied.length ? `applied ${applied.join(", ")}` : "no pending migrations");
+  } finally {
+    await pool.end();
+  }
+} else if (command === "cutover-status") {
+  const url = process.env.DASHBOARD_DATABASE_URL || process.env.DATABASE_URL;
+  if (!url) throw new Error("DASHBOARD_DATABASE_URL (or DATABASE_URL) is not set");
+  const pool = new pg.Pool({ connectionString: url, max: 1 });
+  try {
+    console.log(await getCutoverStatus(pool));
   } finally {
     await pool.end();
   }
@@ -475,7 +547,7 @@ if (command === "migrate") {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 } else {
-  console.error("usage: node scripts/pg.ts migrate | backfill-d1 | verify-cutover | mark-cutover-complete | verify-local | init-local | serve <port> [dir]");
+  console.error("usage: node scripts/pg.ts migrate | cutover-status | backfill-d1 | verify-cutover | mark-cutover-complete | verify-local | init-local | serve <port> [dir]");
   process.exit(2);
 }
 }
