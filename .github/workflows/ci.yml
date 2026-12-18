@@ -77,8 +77,13 @@ jobs:
       - run: pnpm test:unit
       - name: Build dashboard SPA
         run: pnpm build
-      - name: Verify dedicated D1 migrations locally
-        run: pnpm exec wrangler d1 migrations apply gizlet-dashboard --local
+      - name: Verify dedicated migrations locally
+        run: |
+          if [[ -d migrations/pg ]]; then
+            node scripts/pg.ts verify-local
+          elif [[ -d migrations/d1 ]]; then
+            pnpm exec wrangler d1 migrations apply gizlet-dashboard --local
+          fi
       - name: Bundle the Worker
         run: pnpm exec wrangler deploy --dry-run --minify --outdir "$RUNNER_TEMP/bundle"
       - name: Install Hurl
