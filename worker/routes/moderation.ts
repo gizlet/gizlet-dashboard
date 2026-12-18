@@ -12,6 +12,7 @@ import {
   type TakedownKind,
 } from "../lib/dmca.ts";
 import { logEvent } from "../lib/fame.ts";
+import { queryAll, queryOne, sqlBinder, withTransaction } from "../lib/pg.ts";
 import { parseRepoAddress } from "../lib/repo.ts";
 import { parseJson, setVisibility, type GizletRow } from "../lib/registry.ts";
 
@@ -21,14 +22,14 @@ interface CommentRow {
   id: number;
   repo: string;
   parent_id: number | null;
-  user_id: string;
+  user_id: string | null;
   author_name: string;
   author_image: string | null;
   author_github: string | null;
-  developer: number;
+  developer: boolean;
   body: string;
-  created_at: number;
-  deleted_at: number | null;
+  created_at: Date | string;
+  deleted_at: Date | string | null;
 }
 
 moderationRoutes.get("/api/v1/dmca", (c) =>
@@ -58,7 +59,7 @@ moderationRoutes.get("/api/v1/dmca", (c) =>
 );
 
 moderationRoutes.post("/api/v1/dmca/takedowns", (c) =>
-  withStaff(c, { role: "curator" }, async (actor) => {
+  withStaff(c, { role: "curator" }, async (actor, pool) => {
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") return apiError(c, 400, "bad_request", "JSON body required");
 
@@ -83,7 +84,7 @@ moderationRoutes.post("/api/v1/dmca/takedowns", (c) =>
     const reference = optMeta(body.reference, 120);
     const reason = optMeta(body.reason, 500) ?? (kind === "dmca" ? "DMCA copyright takedown notice" : "Policy takedown");
 
-    const existing = await c.env.DB.prepare("SELECT * FROM gizlets WHERE repo = ?").bind(ref.key).first<GizletRow>();
+    const existing = await queryOne<GizletRow>(pool, "SELECT * FROM gizlets WHERE repo = $1", [ref.key]);
     if (!existing) return apiError(c, 404, "not_found", "gizlet is not indexed");
     if (existing.visibility === "blocked" && !isAdmin) {
       return apiError(c, 403, "admin_only", "only admins can modify a blocked gizlet");
@@ -181,7 +182,7 @@ moderationRoutes.post("/api/v1/dmca/takedowns/:id{[0-9]{1,15}}/reverse", (c) =>
 );
 
 moderationRoutes.get("/api/v1/comments", (c) =>
-  withStaff(c, { role: "curator" }, async () => {
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
     const q = (c.req.query("q") ?? "").trim().slice(0, 100);
     const repo = (c.req.query("repo") ?? "").trim().toLowerCase();
     const author = (c.req.query("author") ?? "").trim().slice(0, 100);
@@ -190,33 +191,33 @@ moderationRoutes.get("/api/v1/comments", (c) =>
     const offset = Math.min(100_000, Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0));
 
     const where: string[] = [];
-    const binds: unknown[] = [];
-    const bind = (v: unknown) => {
-      binds.push(v);
-      return `?${binds.length}`;
-    };
+    const { params, bind } = sqlBinder();
 
     if (!includeDeleted) where.push("c.deleted_at IS NULL");
     if (repo) where.push(`c.repo = ${bind(repo)}`);
     if (author) {
       const p = bind(`%${author.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
-      where.push(`(lower(c.author_name) LIKE ${p} ESCAPE '\\' OR lower(coalesce(c.author_github, '')) LIKE ${p} ESCAPE '\\' OR c.user_id = ${bind(author)})`);
+      where.push(
+        `(lower(c.author_name) LIKE ${p} ESCAPE '\\' OR lower(coalesce(c.author_github, '')) LIKE ${p} ESCAPE '\\' OR c.user_id = ${bind(author)})`,
+      );
     }
     if (q) {
       const p = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
-      where.push(`(lower(c.body) LIKE ${p} ESCAPE '\\' OR lower(c.repo) LIKE ${p} ESCAPE '\\' OR lower(c.author_name) LIKE ${p} ESCAPE '\\')`);
+      where.push(
+        `(lower(c.body) LIKE ${p} ESCAPE '\\' OR lower(c.repo) LIKE ${p} ESCAPE '\\' OR lower(c.author_name) LIKE ${p} ESCAPE '\\')`,
+      );
     }
 
     const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const { results } = await c.env.DB.prepare(
+    const results = await queryAll<CommentRow & { gizlet_name: string | null; gizlet_names: unknown }>(
+      pool,
       `SELECT c.*, g.name AS gizlet_name, g.names AS gizlet_names
          FROM comments c LEFT JOIN gizlets g ON g.repo = c.repo
         ${filter}
         ORDER BY c.id DESC
         LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
-    )
-      .bind(...binds)
-      .all<CommentRow & { gizlet_name: string | null; gizlet_names: string | null }>();
+      params,
+    );
 
     const more = results.length > limit;
     return c.json(
@@ -230,7 +231,7 @@ moderationRoutes.get("/api/v1/comments", (c) =>
           user_id: row.user_id,
           author_name: row.author_name,
           author_github: row.author_github,
-          developer: row.developer === 1,
+          developer: Boolean(row.developer),
           body: row.deleted_at !== null ? null : row.body,
           deleted: row.deleted_at !== null,
           created_at: new Date(row.created_at).toISOString(),
@@ -245,31 +246,32 @@ moderationRoutes.get("/api/v1/comments", (c) =>
 );
 
 moderationRoutes.delete("/api/v1/comments/:id{[0-9]{1,15}}", (c) =>
-  withStaff(c, { role: "curator", allowEmptyBody: true }, async (actor) => {
+  withStaff(c, { role: "curator", allowEmptyBody: true }, async (actor, pool) => {
     const id = Number(c.req.param("id"));
-    const existing = await c.env.DB.prepare("SELECT * FROM comments WHERE id = ? AND deleted_at IS NULL")
-      .bind(id)
-      .first<CommentRow>();
+    const existing = await queryOne<CommentRow>(pool, "SELECT * FROM comments WHERE id = $1 AND deleted_at IS NULL", [id]);
     if (!existing) return apiError(c, 404, "not_found", "no such comment");
 
-    const now = Date.now();
-    await c.env.DB.batch([
-      c.env.DB.prepare("UPDATE comments SET deleted_at = ?, body = '' WHERE id = ?").bind(now, id),
-      c.env.DB.prepare(
-        "UPDATE gizlets SET comment_count = (SELECT COUNT(*) FROM comments WHERE repo = ?1 AND deleted_at IS NULL) WHERE repo = ?1",
-      ).bind(existing.repo),
-    ]);
+    const nowDate = new Date();
+    await withTransaction(pool, async (client) => {
+      await client.query("UPDATE comments SET deleted_at = $1, body = '' WHERE id = $2", [nowDate, id]);
+      await client.query(
+        "UPDATE gizlets SET comment_count = (SELECT COUNT(*)::integer FROM comments WHERE repo = $1 AND deleted_at IS NULL) WHERE repo = $1",
+        [existing.repo],
+      );
+    });
 
     logEvent(c.env, c.executionCtx, {
       action: "uncomment",
       repo: existing.repo,
-      actor: {
-        id: existing.user_id,
-        name: existing.author_name,
-        image: existing.author_image,
-        github: existing.author_github,
-        handle: null,
-      },
+      actor: existing.user_id
+        ? {
+            id: existing.user_id,
+            name: existing.author_name,
+            image: existing.author_image,
+            github: existing.author_github,
+            handle: null,
+          }
+        : null,
       detail: { comment_id: id, parent_id: existing.parent_id, by: "staff" },
     });
 

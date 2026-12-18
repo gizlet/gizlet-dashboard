@@ -163,3 +163,1229 @@ alter table "session" add column "lanHost" text;
 alter table "session" add column "lanAddresses" text;
 
 alter table "session" add column "lanAccess" boolean;
+-- Persistent LAN Gateways and user-level mutual-consent memberships (src/gateways.ts).
+create table "lanGateway" (
+  "id"              text primary key,
+  "ownerUserId"     text not null references "user"("id") on delete cascade,
+  "name"            text not null,
+  "joinCode"        text not null unique,
+  "acceptApplies"   boolean not null default true,
+  "maxDevices"      integer not null default 32,
+  "rev"             integer not null default 1,
+  "hostSessionId"   text references "session"("id") on delete set null,
+  "hostEndpointId"  text,
+  "hostDirectAddrs" text,
+  "hostSeenAt"      timestamptz,
+  "createdAt"       timestamptz not null default now(),
+  "updatedAt"       timestamptz not null default now()
+);
+create index "lanGateway_owner_idx" on "lanGateway" ("ownerUserId");
+
+create table "lanGatewayMember" (
+  "gatewayId"   text not null references "lanGateway"("id") on delete cascade,
+  "userId"      text not null references "user"("id") on delete cascade,
+  "role"        text not null default 'member',
+  "status"      text not null,
+  "invitedBy"   text references "user"("id") on delete set null,
+  "kickedAt"    timestamptz,
+  "createdAt"   timestamptz not null default now(),
+  "updatedAt"   timestamptz not null default now(),
+  primary key ("gatewayId", "userId")
+);
+create index "lanGatewayMember_user_idx" on "lanGatewayMember" ("userId", "status");
+-- Unified Gizlet business schema in Neon Postgres 18 (migrated from Cloudflare D1).
+-- Includes O(log N) discovery projection columns, partial B-tree / GIN / pg_trgm indexes,
+-- sharded hot download counters, materialized views for Explore facets and Fame leaderboards,
+-- cross-domain foreign keys to public."user", and atomic plpgsql triggers.
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+-- Extend account_deletion_cleanup to carry R2 avatar keys captured atomically before user delete.
+ALTER TABLE account_deletion_cleanup
+  ADD COLUMN IF NOT EXISTS avatar_objects text[] NOT NULL DEFAULT '{}';
+
+-- Lightweight key/value watermarks (e.g. MV dirty tracking).
+CREATE TABLE IF NOT EXISTS system_state (
+  key text PRIMARY KEY,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ============================================================================
+-- 1. Registry, Releases, Packages & Assets
+-- ============================================================================
+
+CREATE TABLE deleted_gizlets (
+  repo text PRIMARY KEY,
+  purged_at timestamptz
+);
+CREATE INDEX deleted_gizlets_pending_idx ON deleted_gizlets (repo) WHERE purged_at IS NULL;
+
+CREATE TABLE gizlets (
+  repo text PRIMARY KEY,
+  owner text NOT NULL,
+  name_repo text NOT NULL,
+  repository_id bigint,
+  app_id text NOT NULL,
+  name text NOT NULL,
+  names jsonb NOT NULL DEFAULT '{}'::jsonb,
+  description text,
+  descriptions jsonb NOT NULL DEFAULT '{}'::jsonb,
+  kind text NOT NULL DEFAULT 'app',
+  category text NOT NULL DEFAULT 'app',
+  tags text[] NOT NULL DEFAULT '{}'::text[],
+  color text,
+  license text,
+  links jsonb NOT NULL DEFAULT '{}'::jsonb,
+  icon text,
+  cover text,
+  pattern text,
+  screenshots jsonb NOT NULL DEFAULT '[]'::jsonb,
+  about jsonb NOT NULL DEFAULT '{}'::jsonb,
+  controls jsonb NOT NULL DEFAULT '[]'::jsonb,
+  latest_tag text,
+  stable_tag text,
+  previous_stable_tag text,
+  version text,
+  targets text[] NOT NULL DEFAULT '{}'::text[],
+  tiers text[] NOT NULL DEFAULT '{}'::text[],
+  downloads bigint NOT NULL DEFAULT 0,
+  visibility text NOT NULL DEFAULT 'published',
+  visibility_reason text,
+  visibility_locked boolean NOT NULL DEFAULT false,
+  publish boolean NOT NULL DEFAULT true,
+  web_play boolean NOT NULL DEFAULT false,
+  background text[] NOT NULL DEFAULT '{}'::text[],
+  permissions text[] NOT NULL DEFAULT '{}'::text[],
+  private boolean NOT NULL DEFAULT false,
+  marks text[] NOT NULL DEFAULT '{}'::text[],
+  rating_count integer NOT NULL DEFAULT 0,
+  rating_sum integer NOT NULL DEFAULT 0,
+  score integer NOT NULL DEFAULT 0,
+  like_count integer NOT NULL DEFAULT 0,
+  comment_count integer NOT NULL DEFAULT 0,
+  fame_base bigint NOT NULL DEFAULT 0,
+  flame bigint NOT NULL DEFAULT 0,
+  platform text,
+  takedown_kind text,
+  takedown_reference text,
+  takedown_claimant text,
+  takedown_at timestamptz,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  checked_at timestamptz NOT NULL,
+  -- O(log N) precomputed discovery, ranking, capability & search projections
+  discover_web boolean NOT NULL DEFAULT false,
+  discover_web_stable boolean NOT NULL DEFAULT false,
+  discover_store boolean NOT NULL DEFAULT false,
+  discover_store_dev boolean NOT NULL DEFAULT false,
+  install_matrix text[] NOT NULL DEFAULT '{}'::text[],
+  rank_score double precision NOT NULL DEFAULT 0,
+  search_text text NOT NULL DEFAULT ''
+);
+
+-- Discovery & ranking partial B-tree indexes (O(log N) even at 1M+ rows)
+CREATE INDEX gizlets_store_rank_idx ON gizlets (rank_score DESC, flame DESC, updated_at DESC, repo ASC) WHERE discover_store;
+CREATE INDEX gizlets_store_dev_rank_idx ON gizlets (rank_score DESC, flame DESC, updated_at DESC, repo ASC) WHERE discover_store_dev;
+CREATE INDEX gizlets_web_rank_idx ON gizlets (rank_score DESC, flame DESC, updated_at DESC, repo ASC) WHERE discover_web;
+CREATE INDEX gizlets_web_stable_rank_idx ON gizlets (rank_score DESC, flame DESC, updated_at DESC, repo ASC) WHERE discover_web_stable;
+CREATE INDEX gizlets_store_updated_idx ON gizlets (updated_at DESC, repo ASC) WHERE discover_store;
+CREATE INDEX gizlets_store_downloads_idx ON gizlets (downloads DESC, updated_at DESC, repo ASC) WHERE discover_store AND downloads > 0;
+CREATE INDEX gizlets_category_idx ON gizlets (visibility, category, updated_at DESC);
+CREATE INDEX gizlets_fame_idx ON gizlets (visibility, flame DESC, updated_at DESC, repo ASC);
+CREATE INDEX gizlets_kind_idx ON gizlets (visibility, kind, updated_at DESC);
+CREATE INDEX gizlets_likes_idx ON gizlets (visibility, like_count DESC, updated_at DESC);
+CREATE INDEX gizlets_listed_idx ON gizlets (visibility, updated_at DESC);
+CREATE INDEX gizlets_owner_lower_idx ON gizlets (lower(owner));
+CREATE INDEX gizlets_platform_idx ON gizlets (platform, visibility, updated_at DESC);
+CREATE INDEX gizlets_score_idx ON gizlets (visibility, score DESC, updated_at DESC);
+CREATE INDEX gizlets_repo_id_idx ON gizlets (repository_id, updated_at DESC) WHERE repository_id IS NOT NULL;
+CREATE INDEX gizlets_github_stale_idx ON gizlets (checked_at ASC) WHERE visibility <> 'blocked' AND repo LIKE 'github.com/%';
+
+-- GIN indexes for array filtering & trigram search
+CREATE INDEX gizlets_tags_gin_idx ON gizlets USING gin (tags);
+CREATE INDEX gizlets_marks_gin_idx ON gizlets USING gin (marks);
+CREATE INDEX gizlets_install_matrix_gin_idx ON gizlets USING gin (install_matrix);
+CREATE INDEX gizlets_search_trgm_idx ON gizlets USING gin (search_text gin_trgm_ops) WHERE discover_web;
+
+-- 16-shard hot download counter table (eliminates row lock contention & MVCC bloat on gizlets)
+CREATE TABLE download_counters (
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  shard smallint NOT NULL CHECK (shard BETWEEN 0 AND 15),
+  delta bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, shard)
+);
+
+CREATE TABLE releases (
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  tag text NOT NULL,
+  version text NOT NULL,
+  status text NOT NULL,
+  revision integer NOT NULL DEFAULT 1,
+  error text,
+  warnings jsonb NOT NULL DEFAULT '[]'::jsonb,
+  spec_json jsonb NOT NULL,
+  mirrored boolean NOT NULL DEFAULT false,
+  published_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  scan text,
+  scan_report jsonb,
+  repository_id bigint,
+  source text NOT NULL DEFAULT 'github',
+  promoted_at timestamptz,
+  promoted_by text,
+  stable_checked_revision integer,
+  PRIMARY KEY (repo, tag)
+);
+CREATE INDEX releases_recent_idx ON releases (repo, published_at DESC);
+CREATE INDEX releases_status_idx ON releases (status, updated_at);
+
+CREATE TABLE packages (
+  repo text NOT NULL,
+  tag text NOT NULL,
+  file text NOT NULL,
+  target text NOT NULL,
+  tier text NOT NULL,
+  entry text NOT NULL,
+  size bigint,
+  sha256 text,
+  object text,
+  revision integer NOT NULL,
+  assets_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+  split smallint NOT NULL DEFAULT 0,
+  PRIMARY KEY (repo, tag, file),
+  FOREIGN KEY (repo, tag) REFERENCES releases(repo, tag) ON DELETE CASCADE
+);
+CREATE INDEX packages_split_idx ON packages (repo, tag, split);
+CREATE INDEX packages_target_idx ON packages (repo, tag, revision, target);
+
+CREATE TABLE release_assets (
+  repo text NOT NULL,
+  tag text NOT NULL,
+  revision integer NOT NULL,
+  name text NOT NULL,
+  file text NOT NULL,
+  mount text NOT NULL DEFAULT '',
+  size bigint,
+  sha256 text,
+  object text,
+  kind text NOT NULL DEFAULT 'dir',
+  download boolean NOT NULL DEFAULT true,
+  required boolean NOT NULL DEFAULT true,
+  title text,
+  titles_json jsonb,
+  detect_json jsonb,
+  PRIMARY KEY (repo, tag, revision, name),
+  FOREIGN KEY (repo, tag) REFERENCES releases(repo, tag) ON DELETE CASCADE
+);
+CREATE INDEX release_assets_detect_idx ON release_assets (repo, tag, revision) WHERE detect_json IS NOT NULL;
+CREATE INDEX release_assets_object_idx ON release_assets (repo, object);
+CREATE INDEX release_assets_sha_idx ON release_assets (repo, sha256);
+
+CREATE TABLE package_lineage (
+  repo text NOT NULL,
+  tag text NOT NULL,
+  source_sha256 text NOT NULL,
+  PRIMARY KEY (repo, tag, source_sha256),
+  FOREIGN KEY (repo, tag) REFERENCES releases(repo, tag) ON DELETE CASCADE
+);
+CREATE INDEX package_lineage_sha_idx ON package_lineage (source_sha256);
+
+CREATE TABLE repo_upload_state (
+  repo text PRIMARY KEY,
+  next_build integer NOT NULL DEFAULT 1,
+  promoting_tag text,
+  promoting_at timestamptz
+);
+
+CREATE TABLE misses (
+  repo text PRIMARY KEY,
+  checked_at timestamptz NOT NULL
+);
+
+-- ============================================================================
+-- 2. Hosted Gizlets & Direct Build Uploads
+-- ============================================================================
+
+CREATE TABLE hosted_gizlets (
+  repo text PRIMARY KEY,
+  owner_user_id text REFERENCES "user"(id) ON DELETE SET NULL,
+  owner text NOT NULL,
+  slug text NOT NULL,
+  app_id text NOT NULL,
+  name text NOT NULL,
+  repository_id bigint NOT NULL UNIQUE,
+  version text NOT NULL,
+  next_build integer NOT NULL DEFAULT 1,
+  promoting_tag text,
+  promoting_at timestamptz,
+  github_repository_id bigint UNIQUE,
+  github_repo text,
+  github_private boolean,
+  github_default_branch text,
+  github_branch_checked_at timestamptz,
+  github_bound_by text,
+  github_bound_at timestamptz,
+  created_at timestamptz NOT NULL,
+  deleted_at timestamptz
+);
+CREATE INDEX hosted_gizlets_app_idx ON hosted_gizlets (app_id);
+CREATE INDEX hosted_gizlets_owner_user_idx ON hosted_gizlets (owner_user_id, created_at);
+CREATE INDEX hosted_gizlets_owner_lower_idx ON hosted_gizlets (lower(owner));
+
+-- Note: hosted_builds, hosted_blobs, hosted_tags also serve GitHub-linked repos (github.com/*),
+-- so they intentionally do not FK to hosted_gizlets; deleted_gizlets trigger cleans them.
+CREATE TABLE hosted_builds (
+  repo text NOT NULL,
+  build integer NOT NULL,
+  version text NOT NULL,
+  status text NOT NULL,
+  toml text NOT NULL,
+  source text NOT NULL,
+  commit_sha text,
+  created_by text,
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  submitted_at timestamptz,
+  tag text,
+  upload_token_hash text,
+  PRIMARY KEY (repo, build)
+);
+CREATE INDEX hosted_builds_created_idx ON hosted_builds (repo, created_at);
+CREATE INDEX hosted_builds_expires_idx ON hosted_builds (expires_at) WHERE status = 'uploading';
+
+CREATE TABLE hosted_build_files (
+  repo text NOT NULL,
+  build integer NOT NULL,
+  kind text NOT NULL,
+  path text NOT NULL,
+  target text,
+  tier text,
+  sha256 text NOT NULL,
+  size bigint NOT NULL,
+  PRIMARY KEY (repo, build, kind, path),
+  FOREIGN KEY (repo, build) REFERENCES hosted_builds(repo, build) ON DELETE CASCADE
+);
+CREATE INDEX hosted_build_files_sha_idx ON hosted_build_files (repo, sha256);
+
+CREATE TABLE hosted_blobs (
+  repo text NOT NULL,
+  sha256 text NOT NULL,
+  size bigint NOT NULL,
+  parts integer NOT NULL,
+  object text NOT NULL,
+  upload_id text,
+  complete boolean NOT NULL DEFAULT false,
+  verified boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (repo, sha256)
+);
+
+CREATE TABLE hosted_blob_parts (
+  repo text NOT NULL,
+  sha256 text NOT NULL,
+  part integer NOT NULL,
+  etag text NOT NULL,
+  PRIMARY KEY (repo, sha256, part),
+  FOREIGN KEY (repo, sha256) REFERENCES hosted_blobs(repo, sha256) ON DELETE CASCADE
+);
+
+CREATE TABLE hosted_tags (
+  repo text NOT NULL,
+  tag text NOT NULL,
+  build integer NOT NULL,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (repo, tag)
+);
+
+-- ============================================================================
+-- 3. Community, User Interactions, Developers & Short Links
+-- ============================================================================
+
+CREATE TABLE ratings (
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  stars smallint NOT NULL CHECK (stars BETWEEN 1 AND 5),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (repo, user_id)
+);
+CREATE INDEX ratings_user_idx ON ratings (user_id, updated_at DESC);
+
+CREATE TABLE likes (
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (repo, user_id)
+);
+CREATE INDEX likes_user_idx ON likes (user_id, created_at DESC);
+
+CREATE TABLE comments (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  parent_id bigint REFERENCES comments(id) ON DELETE SET NULL,
+  user_id text REFERENCES "user"(id) ON DELETE SET NULL,
+  author_name text NOT NULL,
+  author_image text,
+  author_github text,
+  developer boolean NOT NULL DEFAULT false,
+  body text NOT NULL,
+  created_at timestamptz NOT NULL,
+  deleted_at timestamptz
+);
+CREATE INDEX comments_repo_idx ON comments (repo, parent_id, id DESC);
+CREATE INDEX comments_user_idx ON comments (user_id, created_at DESC) WHERE user_id IS NOT NULL;
+CREATE INDEX comments_parent_live_idx ON comments (repo, parent_id, id ASC) WHERE deleted_at IS NULL AND parent_id IS NOT NULL;
+
+CREATE TABLE wants (
+  handheld text NOT NULL,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (handheld, user_id)
+);
+CREATE INDEX wants_user_idx ON wants (user_id, created_at DESC);
+
+CREATE TABLE input_mappings (
+  user_id text PRIMARY KEY REFERENCES "user"(id) ON DELETE CASCADE,
+  mapping jsonb NOT NULL,
+  updated_at timestamptz NOT NULL
+);
+
+CREATE TABLE developers (
+  login text PRIMARY KEY,
+  github_id bigint,
+  kind text,
+  name text,
+  bio text,
+  blog text,
+  location text,
+  followers integer,
+  links jsonb NOT NULL DEFAULT '[]'::jsonb,
+  avatar text,
+  checked_at timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX developers_login_lower_uidx ON developers (lower(login));
+
+CREATE TABLE links (
+  id text PRIMARY KEY,
+  gizlet text NOT NULL,
+  repo text NOT NULL,
+  repository_id bigint,
+  user_id text REFERENCES "user"(id) ON DELETE SET NULL,
+  expires_at timestamptz,
+  created_at timestamptz NOT NULL
+);
+CREATE UNIQUE INDEX links_current_uidx ON links (gizlet) WHERE expires_at IS NULL;
+CREATE INDEX links_gizlet_idx ON links (gizlet, expires_at);
+CREATE INDEX links_repo_id_idx ON links (repository_id) WHERE repository_id IS NOT NULL;
+
+-- ============================================================================
+-- 4. Fame Seasons
+-- ============================================================================
+
+CREATE TABLE seasons (
+  number integer PRIMARY KEY,
+  started_at timestamptz NOT NULL,
+  ends_at timestamptz,
+  tiers jsonb NOT NULL,
+  backfilled_at timestamptz,
+  settled_at timestamptz,
+  purged_at timestamptz
+);
+
+CREATE TABLE fame_events (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  created_at timestamptz NOT NULL,
+  user_id text REFERENCES "user"(id) ON DELETE SET NULL,
+  device_id text,
+  repo text NOT NULL,
+  action text NOT NULL,
+  detail jsonb NOT NULL DEFAULT '{}'::jsonb,
+  author boolean,
+  outcome text NOT NULL,
+  user_name text,
+  user_image text,
+  user_github text,
+  user_handle text
+);
+CREATE INDEX fame_events_device_idx ON fame_events (device_id, created_at DESC) WHERE device_id IS NOT NULL;
+CREATE INDEX fame_events_repo_idx ON fame_events (repo, created_at DESC);
+CREATE INDEX fame_events_time_idx ON fame_events (created_at);
+CREATE INDEX fame_events_user_idx ON fame_events (user_id, created_at DESC) WHERE user_id IS NOT NULL;
+
+CREATE TABLE fame_verdicts (
+  event_id bigint PRIMARY KEY REFERENCES fame_events(id) ON DELETE CASCADE,
+  user_id text REFERENCES "user"(id) ON DELETE SET NULL,
+  author boolean,
+  outcome text NOT NULL,
+  judged_at timestamptz NOT NULL
+);
+CREATE INDEX fame_verdicts_user_idx ON fame_verdicts (user_id) WHERE user_id IS NOT NULL;
+
+CREATE TABLE fame_records (
+  key text PRIMARY KEY,
+  season integer NOT NULL REFERENCES seasons(number),
+  kind text NOT NULL,
+  repo text NOT NULL,
+  owner text NOT NULL,
+  user_id text REFERENCES "user"(id) ON DELETE SET NULL,
+  user_points integer NOT NULL,
+  gizlet_points integer NOT NULL,
+  event_id bigint,
+  day text NOT NULL,
+  created_at timestamptz NOT NULL
+);
+CREATE INDEX fame_records_event_idx ON fame_records (event_id) WHERE event_id IS NOT NULL;
+CREATE INDEX fame_records_owner_idx ON fame_records (season, lower(owner), kind);
+CREATE INDEX fame_records_repo_idx ON fame_records (repo, season);
+CREATE INDEX fame_records_user_idx ON fame_records (season, user_id, kind) WHERE user_id IS NOT NULL;
+
+CREATE TABLE fame_season_gizlets (
+  season integer NOT NULL REFERENCES seasons(number),
+  repo text NOT NULL,
+  owner text NOT NULL,
+  fame integer NOT NULL,
+  downloads integer NOT NULL,
+  likes integer NOT NULL,
+  comments integer NOT NULL,
+  ratings integer NOT NULL,
+  daily jsonb NOT NULL,
+  PRIMARY KEY (season, repo)
+);
+CREATE INDEX fame_season_gizlets_owner_idx ON fame_season_gizlets (lower(owner), season);
+
+CREATE TABLE fame_season_users (
+  season integer NOT NULL REFERENCES seasons(number),
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  github_login text,
+  fame integer NOT NULL,
+  own integer NOT NULL,
+  crafted integer NOT NULL,
+  tier integer NOT NULL,
+  daily jsonb NOT NULL,
+  collected integer NOT NULL,
+  crafted_downloads integer NOT NULL,
+  crafted_likes integer NOT NULL,
+  PRIMARY KEY (season, user_id)
+);
+CREATE INDEX fame_season_users_user_idx ON fame_season_users (user_id, season);
+
+CREATE TABLE fame_authors (
+  repo text NOT NULL,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  developer boolean NOT NULL,
+  checked_at timestamptz NOT NULL,
+  PRIMARY KEY (repo, user_id)
+);
+
+CREATE TABLE fame_avatars (
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  source text NOT NULL,
+  object text,
+  checked_at timestamptz NOT NULL,
+  PRIMARY KEY (user_id, source)
+);
+CREATE INDEX fame_avatars_object_idx ON fame_avatars (object) WHERE object IS NOT NULL;
+
+CREATE TABLE fame_cards (
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  season integer NOT NULL REFERENCES seasons(number),
+  side text NOT NULL,
+  frame text NOT NULL,
+  version text,
+  object text,
+  rendered_at timestamptz,
+  rendering_at timestamptz,
+  PRIMARY KEY (user_id, season, side, frame)
+);
+
+CREATE TABLE fame_devices (
+  device_id text PRIMARY KEY,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  linked_at timestamptz NOT NULL
+);
+CREATE INDEX fame_devices_user_idx ON fame_devices (user_id);
+
+CREATE TABLE fame_pending (
+  kind text NOT NULL,
+  target text NOT NULL,
+  user_id text NOT NULL DEFAULT '',
+  after_id bigint NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (kind, target, user_id)
+);
+
+-- ============================================================================
+-- 5. Blog CMS
+-- ============================================================================
+
+CREATE TABLE blog_posts (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  slug text NOT NULL UNIQUE,
+  title text NOT NULL,
+  summary text NOT NULL DEFAULT '',
+  body text NOT NULL DEFAULT '',
+  revision integer NOT NULL DEFAULT 1,
+  published_slug text UNIQUE,
+  published_title text,
+  published_summary text,
+  published_body text,
+  published_at timestamptz,
+  revised_at timestamptz,
+  created_by text NOT NULL,
+  updated_by text NOT NULL,
+  published_by text,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  source_locale text NOT NULL DEFAULT 'en',
+  category text NOT NULL DEFAULT 'uncategorized',
+  tags text[] NOT NULL DEFAULT '{}'::text[],
+  translation_key text NOT NULL DEFAULT '',
+  published_source_locale text,
+  published_category text,
+  published_tags text[],
+  published_translation_key text,
+  format text NOT NULL DEFAULT 'markdown' CHECK (format IN ('markdown', 'html')),
+  published_format text NOT NULL DEFAULT 'markdown' CHECK (published_format IN ('markdown', 'html')),
+  helpful_count integer NOT NULL DEFAULT 0
+);
+CREATE INDEX blog_posts_category_idx ON blog_posts (published_category, published_at DESC) WHERE published_slug IS NOT NULL;
+CREATE INDEX blog_posts_published_idx ON blog_posts (published_at DESC) WHERE published_slug IS NOT NULL;
+CREATE INDEX blog_posts_tags_gin_idx ON blog_posts USING gin (published_tags) WHERE published_slug IS NOT NULL;
+
+CREATE TABLE blog_translations (
+  post_id bigint NOT NULL REFERENCES blog_posts(id) ON DELETE CASCADE,
+  translation_key text NOT NULL,
+  locale text NOT NULL,
+  title text NOT NULL,
+  summary text NOT NULL,
+  body text NOT NULL,
+  PRIMARY KEY (post_id, translation_key, locale)
+);
+
+CREATE TABLE blog_featured (
+  post_id bigint PRIMARY KEY REFERENCES blog_posts(id) ON DELETE CASCADE,
+  position integer NOT NULL
+);
+
+CREATE TABLE blog_helpful (
+  post_id bigint NOT NULL REFERENCES blog_posts(id) ON DELETE CASCADE,
+  user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+CREATE INDEX blog_helpful_user_idx ON blog_helpful (user_id, created_at DESC);
+
+-- ============================================================================
+-- 6. Safety, Moderation, DMCA & Handheld Ports
+-- ============================================================================
+
+CREATE TABLE marks (
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  mark text NOT NULL,
+  note text,
+  created_at timestamptz NOT NULL,
+  PRIMARY KEY (repo, mark)
+);
+
+CREATE TABLE infected (
+  sha256 text PRIMARY KEY,
+  repo text NOT NULL,
+  tag text NOT NULL,
+  error text NOT NULL,
+  created_at timestamptz NOT NULL
+);
+
+CREATE TABLE takedowns (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  repo text NOT NULL,
+  owner_key text NOT NULL,
+  kind text NOT NULL DEFAULT 'dmca',
+  visibility text NOT NULL,
+  claimant text,
+  reference text,
+  reason text,
+  actor text,
+  created_at timestamptz NOT NULL,
+  reversed_at timestamptz,
+  reversed_reason text
+);
+CREATE INDEX takedowns_owner_idx ON takedowns (owner_key, kind, reversed_at, created_at DESC);
+CREATE INDEX takedowns_repo_idx ON takedowns (repo, created_at DESC);
+
+CREATE TABLE infringer_strikes (
+  owner_key text PRIMARY KEY,
+  strike_count integer NOT NULL DEFAULT 0,
+  last_takedown_at timestamptz NOT NULL,
+  blocked_at timestamptz
+);
+
+CREATE TABLE handheld_ports (
+  handheld text PRIMARY KEY,
+  progress text NOT NULL CHECK (progress IN ('developing', 'voting', 'unpicked')),
+  estimated_release_date text CHECK (progress = 'developing' OR estimated_release_date IS NULL)
+);
+
+-- ============================================================================
+-- 7. Pure Functions, Triggers & Projection Synchronizers
+-- ============================================================================
+
+-- Default ranking score matching src/db.ts defaultScore() exactly.
+CREATE OR REPLACE FUNCTION gizlet_rank_score(
+  p_flame bigint,
+  p_created_at timestamptz,
+  p_updated_at timestamptz,
+  p_ref timestamptz
+) RETURNS double precision LANGUAGE sql IMMUTABLE AS $$
+  SELECT
+    (100.0 * GREATEST(0.0, p_flame::double precision) / (GREATEST(0.0, p_flame::double precision) + 200.0))
+    + (30.0 / (1.0 + GREATEST(0.0, EXTRACT(EPOCH FROM (p_ref - p_created_at)) / 86400.0) / 7.0))
+    + (8.0  / (1.0 + GREATEST(0.0, EXTRACT(EPOCH FROM (p_ref - p_updated_at)) / 86400.0) / 3.0));
+$$;
+
+-- Canonical tag classification matching src/catalog-filters.ts.
+CREATE OR REPLACE FUNCTION gizlet_canonical_category(
+  p_kind text, p_category text, p_tags text[]
+) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_category = 'learning' THEN 'app'
+    WHEN p_kind = 'app' AND p_category = 'app'
+         AND COALESCE(p_tags, '{}'::text[]) && ARRAY['emulator','emulators','emulation','retroarch','libretro']::text[]
+      THEN 'game'
+    ELSE p_category
+  END;
+$$;
+
+CREATE OR REPLACE FUNCTION gizlet_canonical_tags(
+  p_repo text, p_app_id text, p_version text, p_kind text, p_category text, p_tags text[]
+) RETURNS text[] LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN p_category = 'learning' AND p_kind = 'app'
+      THEN array_append(COALESCE(p_tags, '{}'::text[]), 'learning')
+    WHEN p_kind = 'app' AND p_category = 'app'
+         AND COALESCE(p_tags, '{}'::text[]) && ARRAY['emulator','emulators','emulation','retroarch','libretro']::text[]
+      THEN ARRAY['emulator']::text[]
+    WHEN p_repo = 'github.com/gizlet/browser' AND p_app_id = 'io.gizlet.browser'
+         AND p_kind = 'app' AND p_category = 'app'
+         AND p_version IN ('0.1.1', '0.1.2', '0.1.3')
+         AND COALESCE(p_tags, '{}'::text[]) <@ ARRAY['web','gamepad','utility','utilities']::text[]
+      THEN ARRAY['productivity','learning']::text[]
+    ELSE COALESCE(p_tags, '{}'::text[])
+  END;
+$$;
+
+-- Pure-value search corpus (excludes JSON object keys like "zh-CN").
+CREATE OR REPLACE FUNCTION gizlet_build_search_text(
+  p_repo text, p_app_id text, p_version text, p_kind text, p_category text,
+  p_name text, p_names jsonb, p_description text, p_descriptions jsonb, p_tags text[]
+) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT lower(concat_ws(' ',
+    p_name,
+    (SELECT string_agg(val, ' ') FROM jsonb_each_text(COALESCE(p_names, '{}'::jsonb)) AS t(k, val)),
+    COALESCE(p_description, ''),
+    (SELECT string_agg(val, ' ') FROM jsonb_each_text(COALESCE(p_descriptions, '{}'::jsonb)) AS t(k, val)),
+    array_to_string(gizlet_canonical_tags(p_repo, p_app_id, p_version, p_kind, p_category, p_tags), ' '),
+    p_repo
+  ));
+$$;
+
+-- Compute install_matrix capability tokens for a repo given its latest_tag and stable_tag.
+CREATE OR REPLACE FUNCTION gizlet_compute_install_matrix(
+  p_repo text, p_latest_tag text, p_stable_tag text
+) RETURNS text[] LANGUAGE sql STABLE AS $$
+  SELECT COALESCE(array_agg(DISTINCT token), '{}'::text[])
+  FROM (
+    SELECT 's:' || dp.target || ':' || dp.tier || ':' || dp.split AS token
+      FROM packages dp
+      JOIN releases dr ON dr.repo = dp.repo AND dr.tag = dp.tag AND dr.revision = dp.revision
+     WHERE dp.repo = p_repo AND p_stable_tag IS NOT NULL AND dp.tag = p_stable_tag
+    UNION ALL
+    SELECT 's:*:' || dp.tier || ':' || dp.split
+      FROM packages dp
+      JOIN releases dr ON dr.repo = dp.repo AND dr.tag = dp.tag AND dr.revision = dp.revision
+     WHERE dp.repo = p_repo AND p_stable_tag IS NOT NULL AND dp.tag = p_stable_tag
+    UNION ALL
+    SELECT 'l:' || dp.target || ':' || dp.tier || ':' || dp.split
+      FROM packages dp
+      JOIN releases dr ON dr.repo = dp.repo AND dr.tag = dp.tag AND dr.revision = dp.revision
+     WHERE dp.repo = p_repo AND p_latest_tag IS NOT NULL AND dp.tag = p_latest_tag
+    UNION ALL
+    SELECT 'l:*:' || dp.tier || ':' || dp.split
+      FROM packages dp
+      JOIN releases dr ON dr.repo = dp.repo AND dr.tag = dp.tag AND dr.revision = dp.revision
+     WHERE dp.repo = p_repo AND p_latest_tag IS NOT NULL AND dp.tag = p_latest_tag
+    UNION ALL
+    SELECT 'd:' || dp.target || ':' || dp.tier || ':' || dp.split
+      FROM packages dp
+      JOIN releases dr ON dr.repo = dp.repo AND dr.tag = dp.tag AND dr.revision = dp.revision
+     WHERE dp.repo = p_repo AND ((p_latest_tag IS NOT NULL AND dp.tag = p_latest_tag) OR dr.status = 'ready')
+    UNION ALL
+    SELECT 'd:*:' || dp.tier || ':' || dp.split
+      FROM packages dp
+      JOIN releases dr ON dr.repo = dp.repo AND dr.tag = dp.tag AND dr.revision = dp.revision
+     WHERE dp.repo = p_repo AND ((p_latest_tag IS NOT NULL AND dp.tag = p_latest_tag) OR dr.status = 'ready')
+  ) t;
+$$;
+
+-- Recompute discovery booleans & install_matrix for one gizlet row from releases/packages.
+CREATE OR REPLACE FUNCTION sync_gizlet_discovery(p_repo text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  g record;
+  latest_ready boolean := false;
+  latest_clean boolean := false;
+  stable_ready boolean := false;
+  stable_clean boolean := false;
+  web_elig boolean := false;
+  store_elig boolean := false;
+BEGIN
+  SELECT repo, visibility, publish, private, kind, latest_tag, stable_tag
+    INTO g
+    FROM gizlets
+   WHERE repo = p_repo;
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  IF g.latest_tag IS NOT NULL THEN
+    SELECT true, (warnings = '[]'::jsonb)
+      INTO latest_ready, latest_clean
+      FROM releases
+     WHERE repo = g.repo AND tag = g.latest_tag AND status = 'ready';
+    latest_ready := COALESCE(latest_ready, false);
+    latest_clean := COALESCE(latest_clean, false);
+  END IF;
+
+  IF g.stable_tag IS NOT NULL THEN
+    SELECT true, (warnings = '[]'::jsonb)
+      INTO stable_ready, stable_clean
+      FROM releases
+     WHERE repo = g.repo AND tag = g.stable_tag AND status = 'ready';
+    stable_ready := COALESCE(stable_ready, false);
+    stable_clean := COALESCE(stable_clean, false);
+  END IF;
+
+  store_elig := (g.visibility = 'listed' AND g.publish AND g.kind <> 'runtime');
+  web_elig   := ((g.visibility = 'listed' OR (g.visibility = 'published' AND NOT g.private)) AND g.publish AND g.kind <> 'runtime');
+
+  UPDATE gizlets
+     SET discover_store      = (store_elig AND stable_ready),
+         discover_store_dev  = (store_elig AND latest_ready),
+         discover_web        = (web_elig AND latest_ready AND (g.visibility = 'listed' OR latest_clean)),
+         discover_web_stable = (web_elig AND stable_ready AND (g.visibility = 'listed' OR stable_clean)),
+         install_matrix      = gizlet_compute_install_matrix(g.repo, g.latest_tag, g.stable_tag)
+   WHERE repo = g.repo;
+END;
+$$;
+
+-- BEFORE INSERT / UPDATE trigger on gizlets: maintains search_text, rank_score, and discovery flags inline (zero recursion).
+CREATE OR REPLACE FUNCTION trg_gizlets_before_write() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  latest_ready boolean := false;
+  latest_clean boolean := false;
+  stable_ready boolean := false;
+  stable_clean boolean := false;
+  web_elig boolean := false;
+  store_elig boolean := false;
+BEGIN
+  IF TG_OP = 'INSERT'
+     OR NEW.name IS DISTINCT FROM OLD.name
+     OR NEW.names IS DISTINCT FROM OLD.names
+     OR NEW.description IS DISTINCT FROM OLD.description
+     OR NEW.descriptions IS DISTINCT FROM OLD.descriptions
+     OR NEW.tags IS DISTINCT FROM OLD.tags
+     OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.category IS DISTINCT FROM OLD.category
+     OR NEW.version IS DISTINCT FROM OLD.version
+     OR NEW.app_id IS DISTINCT FROM OLD.app_id THEN
+    NEW.search_text := gizlet_build_search_text(
+      NEW.repo, NEW.app_id, NEW.version, NEW.kind, NEW.category,
+      NEW.name, NEW.names, NEW.description, NEW.descriptions, NEW.tags
+    );
+  END IF;
+
+  IF TG_OP = 'INSERT'
+     OR NEW.flame IS DISTINCT FROM OLD.flame
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at
+     OR NEW.updated_at IS DISTINCT FROM OLD.updated_at THEN
+    NEW.rank_score := gizlet_rank_score(NEW.flame, NEW.created_at, NEW.updated_at, now());
+  END IF;
+
+  IF TG_OP = 'INSERT'
+     OR NEW.visibility IS DISTINCT FROM OLD.visibility
+     OR NEW.publish IS DISTINCT FROM OLD.publish
+     OR NEW.private IS DISTINCT FROM OLD.private
+     OR NEW.kind IS DISTINCT FROM OLD.kind
+     OR NEW.latest_tag IS DISTINCT FROM OLD.latest_tag
+     OR NEW.stable_tag IS DISTINCT FROM OLD.stable_tag THEN
+    IF NEW.latest_tag IS NOT NULL THEN
+      SELECT true, (warnings = '[]'::jsonb)
+        INTO latest_ready, latest_clean
+        FROM releases
+       WHERE repo = NEW.repo AND tag = NEW.latest_tag AND status = 'ready';
+      latest_ready := COALESCE(latest_ready, false);
+      latest_clean := COALESCE(latest_clean, false);
+    END IF;
+    IF NEW.stable_tag IS NOT NULL THEN
+      SELECT true, (warnings = '[]'::jsonb)
+        INTO stable_ready, stable_clean
+        FROM releases
+       WHERE repo = NEW.repo AND tag = NEW.stable_tag AND status = 'ready';
+      stable_ready := COALESCE(stable_ready, false);
+      stable_clean := COALESCE(stable_clean, false);
+    END IF;
+    store_elig := (NEW.visibility = 'listed' AND NEW.publish AND NEW.kind <> 'runtime');
+    web_elig   := ((NEW.visibility = 'listed' OR (NEW.visibility = 'published' AND NOT NEW.private)) AND NEW.publish AND NEW.kind <> 'runtime');
+    NEW.discover_store      := (store_elig AND stable_ready);
+    NEW.discover_store_dev  := (store_elig AND latest_ready);
+    NEW.discover_web        := (web_elig AND latest_ready AND (NEW.visibility = 'listed' OR latest_clean));
+    NEW.discover_web_stable := (web_elig AND stable_ready AND (NEW.visibility = 'listed' OR stable_clean));
+    NEW.install_matrix      := gizlet_compute_install_matrix(NEW.repo, NEW.latest_tag, NEW.stable_tag);
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER gizlets_before_write
+  BEFORE INSERT OR UPDATE OF
+    visibility, publish, private, kind, category, latest_tag, stable_tag,
+    flame, created_at, updated_at, name, names, description, descriptions, tags, version, app_id
+  ON gizlets
+  FOR EACH ROW EXECUTE FUNCTION trg_gizlets_before_write();
+
+-- Sync gizlet discovery flags & install_matrix when releases or packages change.
+CREATE OR REPLACE FUNCTION trg_sync_discovery_from_child() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM sync_gizlet_discovery(COALESCE(NEW.repo, OLD.repo));
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER releases_sync_discovery
+  AFTER INSERT OR UPDATE OF status, warnings, revision OR DELETE ON releases
+  FOR EACH ROW EXECUTE FUNCTION trg_sync_discovery_from_child();
+
+CREATE TRIGGER packages_sync_discovery
+  AFTER INSERT OR UPDATE OF target, tier, split, revision OR DELETE ON packages
+  FOR EACH ROW EXECUTE FUNCTION trg_sync_discovery_from_child();
+
+-- Trigger 1: Drop superseded blog translations (replaces blog_drop_old_translations)
+CREATE OR REPLACE FUNCTION trg_blog_drop_old_translations() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM blog_translations
+   WHERE post_id = NEW.id
+     AND translation_key IS DISTINCT FROM NEW.translation_key
+     AND translation_key IS DISTINCT FROM NEW.published_translation_key;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER blog_drop_old_translations
+  AFTER UPDATE OF translation_key, published_translation_key ON blog_posts
+  FOR EACH ROW EXECUTE FUNCTION trg_blog_drop_old_translations();
+
+-- Trigger 2: Prevent writes to deleted gizlets (replaces 5 prevent_deleted_* triggers)
+CREATE OR REPLACE FUNCTION trg_prevent_deleted_gizlet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM deleted_gizlets WHERE repo = NEW.repo) THEN
+    RAISE EXCEPTION 'gizlet_deleted' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER prevent_gizlet_reindex BEFORE INSERT ON gizlets FOR EACH ROW EXECUTE FUNCTION trg_prevent_deleted_gizlet();
+CREATE TRIGGER prevent_deleted_comment BEFORE INSERT ON comments FOR EACH ROW EXECUTE FUNCTION trg_prevent_deleted_gizlet();
+CREATE TRIGGER prevent_deleted_like BEFORE INSERT ON likes FOR EACH ROW EXECUTE FUNCTION trg_prevent_deleted_gizlet();
+CREATE TRIGGER prevent_deleted_mark BEFORE INSERT ON marks FOR EACH ROW EXECUTE FUNCTION trg_prevent_deleted_gizlet();
+CREATE TRIGGER prevent_deleted_rating BEFORE INSERT ON ratings FOR EACH ROW EXECUTE FUNCTION trg_prevent_deleted_gizlet();
+
+-- Trigger 3: Silently ignore misses for deleted gizlets (replaces RAISE(IGNORE))
+CREATE OR REPLACE FUNCTION trg_ignore_deleted_miss() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM deleted_gizlets WHERE repo = NEW.repo) THEN
+    RETURN NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER prevent_deleted_miss BEFORE INSERT ON misses FOR EACH ROW EXECUTE FUNCTION trg_ignore_deleted_miss();
+
+-- Trigger 4: Cascade cleanup when a gizlet is added to deleted_gizlets (replaces remove_gizlet + remove_gizlet_management)
+CREATE OR REPLACE FUNCTION trg_after_insert_deleted_gizlet() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  DELETE FROM links
+   WHERE gizlet = 'repo:' || NEW.repo
+      OR (
+        repository_id IN (
+          SELECT repository_id FROM gizlets WHERE repo = NEW.repo AND repository_id IS NOT NULL
+          UNION
+          SELECT repository_id FROM hosted_gizlets WHERE repo = NEW.repo
+        )
+        AND NOT EXISTS (SELECT 1 FROM gizlets WHERE repo <> NEW.repo AND repository_id = links.repository_id)
+      );
+  DELETE FROM misses WHERE repo = NEW.repo;
+  DELETE FROM repo_upload_state WHERE repo = NEW.repo;
+  DELETE FROM hosted_builds WHERE repo = NEW.repo;
+  DELETE FROM hosted_blobs WHERE repo = NEW.repo;
+  DELETE FROM hosted_tags WHERE repo = NEW.repo;
+  DELETE FROM gizlets WHERE repo = NEW.repo;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER remove_gizlet_all
+  AFTER INSERT ON deleted_gizlets
+  FOR EACH ROW EXECUTE FUNCTION trg_after_insert_deleted_gizlet();
+
+-- ============================================================================
+-- 8. Materialized Views (O(1) Unfiltered Explore Facets & Fame Leaderboard)
+-- ============================================================================
+
+-- Aggregates unfiltered web-discoverable gizlets by (kind, canonical_category, platform, tag)
+-- where tag = '' holds exact non-duplicated totals and tag = <raw_tag> holds per-tag counts.
+CREATE MATERIALIZED VIEW mv_explore_facets AS
+WITH base AS (
+  SELECT
+    repo,
+    kind,
+    CASE WHEN kind = 'app' THEN gizlet_canonical_category(kind, category, tags) ELSE '' END AS category,
+    CASE WHEN kind = 'app' THEN COALESCE(platform, 'native') ELSE '' END AS platform,
+    (visibility = 'listed') AS listed,
+    gizlet_canonical_tags(repo, app_id, version, kind, category, tags) AS ctags
+  FROM gizlets
+  WHERE discover_web
+)
+SELECT
+  kind,
+  category,
+  platform,
+  ''::text AS tag,
+  COUNT(*)::bigint AS total_count,
+  COUNT(*) FILTER (WHERE listed)::bigint AS listed_count
+FROM base
+GROUP BY kind, category, platform
+UNION ALL
+SELECT
+  b.kind,
+  b.category,
+  b.platform,
+  t.tag,
+  COUNT(*)::bigint AS total_count,
+  COUNT(*) FILTER (WHERE b.listed)::bigint AS listed_count
+FROM base b
+CROSS JOIN LATERAL (SELECT DISTINCT lower(x) AS tag FROM unnest(b.ctags) AS x WHERE x <> '') t
+GROUP BY b.kind, b.category, b.platform, t.tag;
+
+CREATE UNIQUE INDEX mv_explore_facets_uidx ON mv_explore_facets (kind, category, platform, tag);
+
+-- Pre-aggregated Fame leaderboard across both 'season' (latest season) and 'all' scopes.
+CREATE MATERIALIZED VIEW mv_fame_leaderboard AS
+WITH cur_season AS (
+  SELECT number, tiers
+    FROM seasons
+   WHERE started_at <= now()
+   ORDER BY number DESC
+   LIMIT 1
+),
+linked_users AS (
+  SELECT
+    u.id AS user_id,
+    u.name,
+    u.handle,
+    u."createdAt" AS created_at,
+    CASE WHEN gh."accountId" IS NOT NULL THEN lower(u."githubLogin") END AS github_login,
+    gh."accountId" AS github_id
+  FROM "user" u
+  LEFT JOIN LATERAL (
+    SELECT a."accountId"
+      FROM account a
+     WHERE a."userId" = u.id AND a."providerId" = 'github'
+     ORDER BY a."updatedAt" DESC
+     LIMIT 1
+  ) gh ON true
+  WHERE u.handle IS NOT NULL
+),
+-- Keep only the canonical earliest account per GitHub login (matches contributor-ranking.ts)
+canonical_gh AS (
+  SELECT DISTINCT ON (github_login) user_id, github_login
+    FROM linked_users
+   WHERE github_login IS NOT NULL
+   ORDER BY github_login, created_at ASC, user_id ASC
+),
+own_season AS (
+  SELECT fr.user_id, SUM(fr.user_points)::bigint AS pts
+    FROM fame_records fr, cur_season cs
+   WHERE fr.season = cs.number AND fr.user_id IS NOT NULL
+   GROUP BY fr.user_id
+),
+hosted_season AS (
+  SELECT h.owner_user_id AS user_id, SUM(fr.gizlet_points)::bigint AS pts
+    FROM fame_records fr
+    JOIN hosted_gizlets h ON h.repo = fr.repo
+    CROSS JOIN cur_season cs
+   WHERE fr.season = cs.number AND h.owner_user_id IS NOT NULL
+     AND EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = fr.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')
+   GROUP BY h.owner_user_id
+),
+gh_season AS (
+  SELECT lower(fr.owner) AS login, SUM(fr.gizlet_points)::bigint AS pts
+    FROM fame_records fr, cur_season cs
+   WHERE fr.season = cs.number AND fr.repo LIKE 'github.com/%'
+     AND EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = fr.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')
+   GROUP BY lower(fr.owner)
+),
+own_all AS (
+  SELECT user_id, SUM(pts)::bigint AS pts FROM (
+    SELECT fr.user_id, SUM(fr.user_points)::bigint AS pts
+      FROM fame_records fr JOIN seasons s ON s.number = fr.season
+     WHERE s.settled_at IS NULL AND fr.user_id IS NOT NULL
+     GROUP BY fr.user_id
+    UNION ALL
+    SELECT fsu.user_id, SUM(fsu.own)::bigint AS pts
+      FROM fame_season_users fsu JOIN seasons s ON s.number = fsu.season
+     WHERE s.settled_at IS NOT NULL
+     GROUP BY fsu.user_id
+  ) t GROUP BY user_id
+),
+hosted_all AS (
+  SELECT user_id, SUM(pts)::bigint AS pts FROM (
+    SELECT h.owner_user_id AS user_id, SUM(fr.gizlet_points)::bigint AS pts
+      FROM fame_records fr JOIN seasons s ON s.number = fr.season
+      JOIN hosted_gizlets h ON h.repo = fr.repo
+     WHERE s.settled_at IS NULL AND h.owner_user_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = fr.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')
+     GROUP BY h.owner_user_id
+    UNION ALL
+    SELECT h.owner_user_id AS user_id, SUM(sg.fame)::bigint AS pts
+      FROM fame_season_gizlets sg JOIN seasons s ON s.number = sg.season
+      JOIN hosted_gizlets h ON h.repo = sg.repo
+     WHERE s.settled_at IS NOT NULL AND h.owner_user_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = sg.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')
+     GROUP BY h.owner_user_id
+  ) t GROUP BY user_id
+),
+gh_all AS (
+  SELECT login, SUM(pts)::bigint AS pts FROM (
+    SELECT lower(fr.owner) AS login, SUM(fr.gizlet_points)::bigint AS pts
+      FROM fame_records fr JOIN seasons s ON s.number = fr.season
+     WHERE s.settled_at IS NULL AND fr.repo LIKE 'github.com/%'
+       AND EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = fr.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')
+     GROUP BY lower(fr.owner)
+    UNION ALL
+    SELECT lower(sg.owner) AS login, SUM(sg.fame)::bigint AS pts
+      FROM fame_season_gizlets sg JOIN seasons s ON s.number = sg.season
+     WHERE s.settled_at IS NOT NULL AND sg.repo LIKE 'github.com/%'
+       AND EXISTS (SELECT 1 FROM gizlets shown WHERE shown.repo = sg.repo AND shown.visibility NOT IN ('unpublished', 'blocked') AND shown.kind <> 'runtime')
+     GROUP BY lower(sg.owner)
+  ) t GROUP BY login
+),
+hosted_counts AS (
+  SELECT h.owner_user_id AS user_id, COUNT(*)::integer AS n
+    FROM gizlets g
+    JOIN hosted_gizlets h ON h.repo = g.repo AND h.deleted_at IS NULL
+   WHERE NOT g.private AND g.discover_web AND h.owner_user_id IS NOT NULL
+   GROUP BY h.owner_user_id
+),
+gh_counts AS (
+  SELECT lower(g.owner) AS login, COUNT(*)::integer AS n
+    FROM gizlets g
+   WHERE NOT g.private AND g.repo LIKE 'github.com/%' AND g.discover_web
+   GROUP BY lower(g.owner)
+),
+scored AS (
+  SELECT
+    'season'::text AS scope,
+    u.user_id,
+    u.handle,
+    u.name,
+    cg.github_login,
+    (COALESCE(os.pts, 0) + COALESCE(hs.pts, 0) + COALESCE(gs.pts, 0))::bigint AS fame,
+    (COALESCE(hc.n, 0) + COALESCE(gc.n, 0))::integer AS gizlets,
+    u.created_at
+  FROM linked_users u
+  LEFT JOIN canonical_gh cg ON cg.user_id = u.user_id
+  LEFT JOIN own_season os ON os.user_id = u.user_id
+  LEFT JOIN hosted_season hs ON hs.user_id = u.user_id
+  LEFT JOIN gh_season gs ON gs.login = cg.github_login
+  LEFT JOIN hosted_counts hc ON hc.user_id = u.user_id
+  LEFT JOIN gh_counts gc ON gc.login = cg.github_login
+  WHERE (COALESCE(os.pts, 0) + COALESCE(hs.pts, 0) + COALESCE(gs.pts, 0)) > 0
+  UNION ALL
+  SELECT
+    'all'::text AS scope,
+    u.user_id,
+    u.handle,
+    u.name,
+    cg.github_login,
+    (COALESCE(oa.pts, 0) + COALESCE(ha.pts, 0) + COALESCE(ga.pts, 0))::bigint AS fame,
+    (COALESCE(hc.n, 0) + COALESCE(gc.n, 0))::integer AS gizlets,
+    u.created_at
+  FROM linked_users u
+  LEFT JOIN canonical_gh cg ON cg.user_id = u.user_id
+  LEFT JOIN own_all oa ON oa.user_id = u.user_id
+  LEFT JOIN hosted_all ha ON ha.user_id = u.user_id
+  LEFT JOIN gh_all ga ON ga.login = cg.github_login
+  LEFT JOIN hosted_counts hc ON hc.user_id = u.user_id
+  LEFT JOIN gh_counts gc ON gc.login = cg.github_login
+  WHERE (COALESCE(oa.pts, 0) + COALESCE(ha.pts, 0) + COALESCE(ga.pts, 0)) > 0
+)
+SELECT scope, user_id, handle, name, github_login, fame, gizlets, created_at
+FROM scored;
+
+CREATE UNIQUE INDEX mv_fame_leaderboard_uidx ON mv_fame_leaderboard (scope, user_id);
+CREATE INDEX mv_fame_leaderboard_rank_idx ON mv_fame_leaderboard (scope, fame DESC, gizlets DESC, created_at ASC, user_id ASC);
+-- Idempotent baseline seed data required for fresh local dev/CI databases.
+-- Production rows (blog posts, handheld ports, seasons, etc.) are imported from D1 snapshots.
+
+INSERT INTO seasons (number, started_at, tiers)
+VALUES (0, now(), '[0,100,300,800,2000,5000,10000]'::jsonb)
+ON CONFLICT (number) DO NOTHING;
+
+INSERT INTO system_state (key, updated_at)
+VALUES
+  ('explore_facets_dirty', now()),
+  ('explore_facets_refreshed', to_timestamp(0)),
+  ('fame_leaderboard_refreshed', to_timestamp(0))
+ON CONFLICT (key) DO NOTHING;
+-- Dedicated dashboard audit & operator notes in isolated `dashboard` schema.
+-- Owned exclusively by gizlet/gizlet-dashboard (run with gizlet_dashboard_migrator).
+-- Intentionally omits foreign keys to public."user" so audit trails remain immutable across account deletions.
+
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'dashboard') THEN
+    CREATE SCHEMA dashboard;
+  END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS dashboard.audit_logs (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  actor_user_id text,
+  actor_email text,
+  actor_type text NOT NULL CHECK (actor_type IN ('session', 'api_key', 'admin_token')),
+  actor_roles jsonb NOT NULL DEFAULT '[]'::jsonb,
+  action text NOT NULL,
+  target_type text NOT NULL,
+  target_id text NOT NULL,
+  before_json jsonb,
+  after_json jsonb,
+  reason text,
+  ip text,
+  user_agent text
+);
+CREATE INDEX IF NOT EXISTS audit_logs_time_idx ON dashboard.audit_logs (created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_target_idx ON dashboard.audit_logs (target_type, target_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS audit_logs_actor_idx ON dashboard.audit_logs (actor_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS dashboard.operator_notes (
+  id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+  target_type text NOT NULL CHECK (target_type IN ('gizlet', 'user', 'takedown')),
+  target_id text NOT NULL,
+  author_user_id text NOT NULL,
+  author_name text NOT NULL,
+  body text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS operator_notes_target_idx ON dashboard.operator_notes (target_type, target_id, created_at DESC);

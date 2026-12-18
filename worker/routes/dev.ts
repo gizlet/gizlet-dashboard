@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withPg } from "../auth.ts";
+import { fromMs, markExploreFacetsDirty, withTransaction } from "../lib/pg.ts";
 
 /**
  * Local development & test seeding routes.
@@ -124,65 +125,162 @@ devRoutes.get("/api/v1/dev/session/:token", async (c) => {
 /** Seed representative sample gizlets, releases, comments, blog posts, wants, links, seasons, and probes. */
 devRoutes.post("/api/v1/dev/seed", async (c) => {
   const now = Date.now();
+  const nowDate = fromMs(now);
   const hourSec = Math.floor(now / 1000 / 3600) * 3600;
   const spec = JSON.stringify({ id: "sample", name: "Sample", version: "1.0.0", packages: [] });
+  const seedUserCreated = fromMs(now - 60 * 86_400_000);
 
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT OR IGNORE INTO seasons (number, started_at, tiers) VALUES (0, ?, '[0,100,300,800,2000,5000,10000]')`,
-    ).bind(now - 30 * 86_400_000),
-    c.env.DB.prepare(
-      `INSERT OR REPLACE INTO gizlets
+  await withTransaction(c.env, async (client) => {
+    await client.query(
+      `INSERT INTO "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+       VALUES
+         ('usr_player', 'Player One', 'player1@seed.test', true, $1, $1),
+         ('u1', 'Voter One', 'u1@seed.test', true, $1, $1),
+         ('u2', 'Voter Two', 'u2@seed.test', true, $1, $1)
+       ON CONFLICT (id) DO NOTHING`,
+      [seedUserCreated],
+    );
+
+    await client.query(
+      `INSERT INTO seasons (number, started_at, tiers)
+       VALUES (0, $1, '[0,100,300,800,2000,5000,10000]'::jsonb)
+       ON CONFLICT (number) DO UPDATE SET started_at = excluded.started_at`,
+      [fromMs(now - 30 * 86_400_000)],
+    );
+
+    await client.query(
+      `INSERT INTO gizlets
         (repo, owner, name_repo, repository_id, app_id, name, names, description, kind, category, platform, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
        VALUES
-        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '{"zh-CN":"自助大胃王"}', '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', 1, 1, '["scanned"]', 92, 4820, ?1, ?1, ?1),
-        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', '{"zh-CN":"口袋像素合成器"}', 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', 0, 1, '[]', 55, 215, ?1, ?1, ?1),
-        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', '{"zh-Hans":"GBA 伴侣"}', 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', 0, 1, '[]', 48, 98, ?1, ?1, ?1),
-        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', '{}', 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', 0, 1, '["scanned"]', 70, 0, ?1, ?1, ?1)`,
-    ).bind(now),
-    c.env.DB.prepare(
-      `INSERT OR REPLACE INTO releases (repo, tag, version, status, revision, error, warnings, spec_json, mirrored, published_at, updated_at, scan, source)
+        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '{"zh-CN":"自助大胃王"}'::jsonb, '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', true, true, ARRAY['scanned']::text[], 92, 4820, $1, $1, $1),
+        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', '{"zh-CN":"口袋像素合成器"}'::jsonb, 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', false, true, ARRAY[]::text[], 55, 215, $1, $1, $1),
+        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', '{"zh-Hans":"GBA 伴侣"}'::jsonb, 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', false, true, ARRAY[]::text[], 48, 98, $1, $1, $1),
+        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', '{}'::jsonb, 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', false, true, ARRAY['scanned']::text[], 70, 0, $1, $1, $1)
+       ON CONFLICT (repo) DO UPDATE SET
+        name = excluded.name,
+        names = excluded.names,
+        description = excluded.description,
+        latest_tag = excluded.latest_tag,
+        stable_tag = excluded.stable_tag,
+        version = excluded.version,
+        downloads = excluded.downloads,
+        visibility = excluded.visibility,
+        visibility_locked = excluded.visibility_locked,
+        publish = excluded.publish,
+        marks = excluded.marks,
+        score = excluded.score,
+        flame = excluded.flame,
+        updated_at = excluded.updated_at,
+        checked_at = excluded.checked_at`,
+      [nowDate],
+    );
+
+    await client.query(
+      `INSERT INTO releases (repo, tag, version, status, revision, error, warnings, spec_json, mirrored, published_at, updated_at, scan, source)
        VALUES
-        ('github.com/gizlet/overeaten', 'v1.4.2', '1.4.2', 'ready', 1, NULL, '[]', ?1, 1, ?2, ?2, 'clean', 'github'),
-        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', '0.3.0', 'ready', 2, NULL, '[]', ?1, 1, ?2, ?2, NULL, 'uploaded'),
-        ('github.com/momo-dev/gba-companion', 'v1.0.1', '1.0.1', 'checking', 1, NULL, '["missing cover art"]', ?1, 0, ?3, ?3, NULL, 'github'),
-        ('github.com/gizlet/runtime-godot4', 'v4.4.0', '4.4.0', 'failed', 1, 'manifest mismatch', '[]', ?1, 0, ?2, ?2, NULL, 'github')`,
-    ).bind(spec, now, now - 45 * 60 * 1000),
-    c.env.DB.prepare(
-      `INSERT OR REPLACE INTO packages (repo, tag, file, target, tier, entry, size, sha256, object, revision)
+        ('github.com/gizlet/overeaten', 'v1.4.2', '1.4.2', 'ready', 1, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, 'clean', 'github'),
+        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', '0.3.0', 'ready', 2, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, NULL, 'uploaded'),
+        ('github.com/momo-dev/gba-companion', 'v1.0.1', '1.0.1', 'checking', 1, NULL, '["missing cover art"]'::jsonb, $1::jsonb, false, $3, $3, NULL, 'github'),
+        ('github.com/gizlet/runtime-godot4', 'v4.4.0', '4.4.0', 'failed', 1, 'manifest mismatch', '[]'::jsonb, $1::jsonb, false, $2, $2, NULL, 'github')
+       ON CONFLICT (repo, tag) DO UPDATE SET
+        version = excluded.version,
+        status = excluded.status,
+        revision = excluded.revision,
+        error = excluded.error,
+        warnings = excluded.warnings,
+        spec_json = excluded.spec_json,
+        mirrored = excluded.mirrored,
+        published_at = excluded.published_at,
+        updated_at = excluded.updated_at,
+        scan = excluded.scan,
+        source = excluded.source`,
+      [spec, nowDate, fromMs(now - 45 * 60 * 1000)],
+    );
+
+    await client.query(
+      `INSERT INTO packages (repo, tag, file, target, tier, entry, size, sha256, object, revision)
        VALUES
         ('github.com/gizlet/overeaten', 'v1.4.2', 'overeaten-arm64.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'overeaten', 1024000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'github.com/gizlet/overeaten/v1.4.2/packages/r1/overeaten-arm64.gzl', 1),
-        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2)`,
-    ),
-    c.env.DB.prepare(
-      `INSERT OR REPLACE INTO hosted_builds
+        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2)
+       ON CONFLICT (repo, tag, file) DO UPDATE SET
+        target = excluded.target,
+        tier = excluded.tier,
+        entry = excluded.entry,
+        size = excluded.size,
+        sha256 = excluded.sha256,
+        object = excluded.object,
+        revision = excluded.revision`,
+    );
+
+    await client.query(
+      `INSERT INTO hosted_builds
         (repo, build, version, tag, status, toml, source, created_by, created_at, expires_at, submitted_at)
        VALUES
-        ('gizlet.io/kuro/pixel-synth', 1, '0.2.0', 'v0.2.0-dev.1', 'submitted', 'id = "pixel-synth"', 'web', 'usr_kuro', ?1, ?2, ?1),
-        ('gizlet.io/kuro/pixel-synth', 2, '0.3.0', 'v0.3.0', 'submitted', 'id = "pixel-synth"', 'web', 'usr_kuro', ?3, ?4, ?3),
-        ('gizlet.io/kuro/pixel-synth', 3, '0.4.0', 'v0.4.0-dev.3', 'expired', 'id = "pixel-synth"', 'web', 'usr_kuro', ?3, ?3, NULL),
-        ('github.com/gizlet/runtime-godot4', 1, '4.4.0', 'v4.4.0-dev.1', 'submitted', 'id = "runtime-godot4"', 'github-actions', 'github:1003', ?3, ?4, ?3)`,
-    ).bind(now - 2 * 86_400_000, now - 86_400_000, now, now + 86_400_000),
-    c.env.DB.prepare(
-      `INSERT OR REPLACE INTO comments (id, repo, parent_id, user_id, author_name, author_github, developer, body, created_at, deleted_at)
-       VALUES (1, 'github.com/gizlet/overeaten', NULL, 'usr_player', 'Player One', 'player1', 0, 'Runs locked 60fps on R36MAX2!', ?, NULL)`,
-    ).bind(now),
-    c.env.DB.prepare(
-      `INSERT OR REPLACE INTO links (id, gizlet, repo, repository_id, user_id, expires_at, created_at)
-       VALUES ('eat', 'id:1001', 'github.com/gizlet/overeaten', 1001, NULL, NULL, ?)`,
-    ).bind(now),
-    c.env.DB.prepare(`INSERT OR IGNORE INTO wants (handheld, user_id, created_at) VALUES ('r36h', 'u1', ?), ('r36h', 'u2', ?), ('rg35xxplus', 'u1', ?)`).bind(now, now, now),
-    c.env.DB.prepare(
-      `INSERT OR IGNORE INTO fame_events (created_at, user_id, repo, action, detail, outcome)
-       VALUES (?, 'u1', 'github.com/gizlet/overeaten', 'download', '{}', 'scored')`,
-    ).bind(now),
-    c.env.DB.prepare(
-      `INSERT OR IGNORE INTO blog_posts
+        ('gizlet.io/kuro/pixel-synth', 1, '0.2.0', 'v0.2.0-dev.1', 'submitted', 'id = "pixel-synth"', 'web', 'usr_kuro', $1, $2, $1),
+        ('gizlet.io/kuro/pixel-synth', 2, '0.3.0', 'v0.3.0', 'submitted', 'id = "pixel-synth"', 'web', 'usr_kuro', $3, $4, $3),
+        ('gizlet.io/kuro/pixel-synth', 3, '0.4.0', 'v0.4.0-dev.3', 'expired', 'id = "pixel-synth"', 'web', 'usr_kuro', $3, $3, NULL),
+        ('github.com/gizlet/runtime-godot4', 1, '4.4.0', 'v4.4.0-dev.1', 'submitted', 'id = "runtime-godot4"', 'github-actions', 'github:1003', $3, $4, $3)
+       ON CONFLICT (repo, build) DO UPDATE SET
+        version = excluded.version,
+        tag = excluded.tag,
+        status = excluded.status,
+        created_at = excluded.created_at,
+        expires_at = excluded.expires_at,
+        submitted_at = excluded.submitted_at`,
+      [fromMs(now - 2 * 86_400_000), fromMs(now - 86_400_000), nowDate, fromMs(now + 86_400_000)],
+    );
+
+    await client.query(
+      `INSERT INTO comments (id, repo, parent_id, user_id, author_name, author_github, developer, body, created_at, deleted_at)
+       VALUES (1, 'github.com/gizlet/overeaten', NULL, 'usr_player', 'Player One', 'player1', false, 'Runs locked 60fps on R36MAX2!', $1, NULL)
+       ON CONFLICT (id) DO UPDATE SET
+        body = excluded.body,
+        deleted_at = NULL`,
+      [nowDate],
+    );
+    await client.query(
+      "SELECT setval(pg_get_serial_sequence('comments', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM comments), 1))",
+    );
+
+    await client.query(
+      `INSERT INTO links (id, gizlet, repo, repository_id, user_id, expires_at, created_at)
+       VALUES ('eat', 'id:1001', 'github.com/gizlet/overeaten', 1001, NULL, NULL, $1)
+       ON CONFLICT (id) DO UPDATE SET
+        gizlet = excluded.gizlet,
+        repo = excluded.repo,
+        repository_id = excluded.repository_id,
+        expires_at = NULL`,
+      [nowDate],
+    );
+
+    await client.query(
+      `INSERT INTO wants (handheld, user_id, created_at)
+       VALUES ('r36h', 'u1', $1), ('r36h', 'u2', $1), ('rg35xxplus', 'u1', $1)
+       ON CONFLICT (handheld, user_id) DO NOTHING`,
+      [nowDate],
+    );
+
+    await client.query(
+      `INSERT INTO fame_events (created_at, user_id, repo, action, detail, outcome)
+       SELECT $1, 'u1', 'github.com/gizlet/overeaten', 'download', '{}'::jsonb, 'scored'
+        WHERE NOT EXISTS (SELECT 1 FROM fame_events WHERE user_id = 'u1' AND repo = 'github.com/gizlet/overeaten' AND action = 'download')`,
+      [nowDate],
+    );
+
+    await client.query(
+      `INSERT INTO blog_posts
         (id, slug, title, summary, body, source_locale, category, tags, format, revision, published_slug, published_title, published_summary, published_body, published_source_locale, published_category, published_tags, published_format, published_at, revised_at, created_by, updated_by, published_by, created_at, updated_at)
        VALUES
-        (1, 'hello-dashboard', 'Welcome to Gizlet Dashboard', 'Seeded announcement post', '# Hello\n\nSeeded body.', 'en', 'news', '["dashboard"]', 'markdown', 1, 'hello-dashboard', 'Welcome to Gizlet Dashboard', 'Seeded announcement post', '# Hello\n\nSeeded body.', 'en', 'news', '["dashboard"]', 'markdown', ?1, ?1, 'seed', 'seed', 'seed', ?1, ?1)`,
-    ).bind(now),
-  ]);
+        (1, 'hello-dashboard', 'Welcome to Gizlet Dashboard', 'Seeded announcement post', '# Hello\n\nSeeded body.', 'en', 'news', ARRAY['dashboard']::text[], 'markdown', 1, 'hello-dashboard', 'Welcome to Gizlet Dashboard', 'Seeded announcement post', '# Hello\n\nSeeded body.', 'en', 'news', ARRAY['dashboard']::text[], 'markdown', $1, $1, 'seed', 'seed', 'seed', $1, $1)
+       ON CONFLICT (id) DO NOTHING`,
+      [nowDate],
+    );
+    await client.query(
+      "SELECT setval(pg_get_serial_sequence('blog_posts', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM blog_posts), 1))",
+    );
+
+    await markExploreFacetsDirty(c.env, client);
+  });
 
   await c.env.STATUS_DB.batch([
     c.env.STATUS_DB.prepare(

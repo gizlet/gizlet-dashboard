@@ -1,6 +1,7 @@
 import type { Env } from "../env.ts";
 import { clearTakedown } from "./dmca.ts";
-import { listingState, localAuthorCheck, logEvent, noteListing, type Actor } from "./fame.ts";
+import { listingState, localAuthorCheck, noteListing, type Actor } from "./fame.ts";
+import { asJson, markExploreFacetsDirty, pgWrite, queryAll, queryExec, queryOne, withTransaction, type PgEnv } from "./pg.ts";
 import { deletePrefix, packagesPrefix, pruneRevisions, TAINTED_LINEAGE_CTE } from "./r2.ts";
 import { rescore } from "./score.ts";
 
@@ -15,13 +16,13 @@ export interface GizletRow {
   repository_id: number | null;
   app_id: string;
   name: string;
-  names: string;
+  names: Record<string, string> | string;
   description: string | null;
-  descriptions: string;
+  descriptions: Record<string, string> | string;
   kind: string;
   category: string;
   platform: string | null;
-  tags: string;
+  tags: string[] | string;
   color: string | null;
   license: string | null;
   icon: string | null;
@@ -30,17 +31,17 @@ export interface GizletRow {
   stable_tag: string | null;
   previous_stable_tag: string | null;
   version: string | null;
-  targets: string;
-  tiers: string;
+  targets: string[] | string;
+  tiers: string[] | string;
   downloads: number;
   visibility: Visibility;
   visibility_reason: string | null;
-  visibility_locked: number;
-  publish: number;
-  web_play: number;
-  background: string;
-  private: number;
-  marks: string;
+  visibility_locked: boolean;
+  publish: boolean;
+  web_play: boolean;
+  background: string[] | string;
+  private: boolean;
+  marks: string[] | string;
   rating_count: number;
   rating_sum: number;
   score: number;
@@ -50,10 +51,10 @@ export interface GizletRow {
   takedown_kind: string | null;
   takedown_reference: string | null;
   takedown_claimant: string | null;
-  takedown_at: number | null;
-  created_at: number;
-  updated_at: number;
-  checked_at: number;
+  takedown_at: Date | string | number | null;
+  created_at: Date | string | number;
+  updated_at: Date | string | number;
+  checked_at: Date | string | number;
 }
 
 export interface ReleaseRow {
@@ -64,13 +65,13 @@ export interface ReleaseRow {
   source?: string;
   revision: number;
   error: string | null;
-  warnings: string;
-  spec_json: string;
-  mirrored: number;
-  published_at: number;
-  updated_at: number;
+  warnings: string[] | string;
+  spec_json: Record<string, unknown> | string;
+  mirrored: boolean;
+  published_at: Date | string | number;
+  updated_at: Date | string | number;
   scan: "clean" | "infected" | null;
-  scan_report: string | null;
+  scan_report: Record<string, unknown> | string | null;
   repository_id: number | null;
 }
 
@@ -89,128 +90,136 @@ export interface PackageRow {
 
 export const AWAITING_APPROVAL = "awaiting editorial approval";
 
-export function parseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
+export function parseJson<T>(raw: unknown, fallback: T): T {
+  return asJson<T>(raw, fallback);
 }
 
 export function dlUrl(env: Pick<Env, "DL_ORIGIN">, repo: string, tag: string, file: string): string {
   return `${env.DL_ORIGIN}/${repo}/${encodeURIComponent(tag)}/${file.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-async function updateAutoVisibility(env: Pick<Env, "DB">, repo: string): Promise<void> {
-  const newestReady = await env.DB.prepare(
-    "SELECT tag, warnings FROM releases WHERE repo = ? AND status = 'ready' ORDER BY published_at DESC LIMIT 1",
-  )
-    .bind(repo)
-    .first<{ tag: string; warnings: string }>();
+async function updateAutoVisibility(env: PgEnv, repo: string): Promise<void> {
+  const pool = pgWrite(env);
+  const newestReady = await queryOne<{ tag: string; warnings: unknown }>(
+    pool,
+    "SELECT tag, warnings FROM releases WHERE repo = $1 AND status = 'ready' ORDER BY published_at DESC LIMIT 1",
+    [repo],
+  );
   let reason = "no release has passed its checks yet";
   if (newestReady) {
     const warnings = parseJson<string[]>(newestReady.warnings, []);
     reason = warnings.length ? `${newestReady.tag}: ${warnings.join("; ")}` : AWAITING_APPROVAL;
   }
-  await env.DB.prepare(
-    "UPDATE gizlets SET visibility = 'published', visibility_reason = ? WHERE repo = ? AND visibility_locked = 0",
-  )
-    .bind(reason, repo)
-    .run();
+  await queryExec(
+    pool,
+    "UPDATE gizlets SET visibility = 'published', visibility_reason = $1 WHERE repo = $2 AND NOT visibility_locked",
+    [reason, repo],
+  );
 }
 
 export async function setVisibility(
-  env: Pick<Env, "DB" | "BUCKET">,
+  env: PgEnv & Pick<Env, "BUCKET">,
   repo: string,
   visibility: Visibility | "auto",
   reason: string | null,
   { keepBlocked = false, actor = null }: { keepBlocked?: boolean; actor?: Actor | null } = {},
 ): Promise<boolean> {
-  const unblocked = keepBlocked ? " AND visibility != 'blocked'" : "";
+  const pool = pgWrite(env);
+  const unblocked = keepBlocked ? " AND visibility <> 'blocked'" : "";
   const noActiveTakedown =
     keepBlocked && (visibility === "auto" || visibility === "published" || visibility === "listed")
       ? " AND NOT EXISTS (SELECT 1 FROM takedowns t WHERE t.repo = gizlets.repo AND t.reversed_at IS NULL)"
       : "";
-  const target = await env.DB.prepare("SELECT repo, owner FROM gizlets WHERE repo = ?")
-    .bind(repo)
-    .first<{ repo: string; owner: string }>();
+  const target = await queryOne<{ repo: string; owner: string }>(pool, "SELECT repo, owner FROM gizlets WHERE repo = $1", [repo]);
   if (!target) return false;
   const before = await listingState(env, repo);
 
   if (visibility === "auto") {
-    const res = await env.DB.prepare(`UPDATE gizlets SET visibility_locked = 0 WHERE repo = ?${unblocked}${noActiveTakedown}`)
-      .bind(repo)
-      .run();
-    if (!res.meta.changes) return false;
+    const changes = await queryExec(
+      pool,
+      `UPDATE gizlets SET visibility_locked = false WHERE repo = $1${unblocked}${noActiveTakedown}`,
+      [repo],
+    );
+    if (!changes) return false;
     await clearTakedown(env, target, reason);
     await updateAutoVisibility(env, repo);
     await rescore(env, repo);
+    await markExploreFacetsDirty(env).catch(() => {});
     await noteListing(env, repo, before, actor, localAuthorCheck(env)).catch((e) => console.error("noteListing failed", repo, e));
     return true;
   }
 
-  const res = await env.DB.prepare(
-    `UPDATE gizlets SET visibility = ?, visibility_reason = ?, visibility_locked = 1 WHERE repo = ?${unblocked}${noActiveTakedown}`,
-  )
-    .bind(visibility, reason, repo)
-    .run();
-  if (!res.meta.changes) return false;
+  const changes = await queryExec(
+    pool,
+    `UPDATE gizlets SET visibility = $1, visibility_reason = $2, visibility_locked = true WHERE repo = $3${unblocked}${noActiveTakedown}`,
+    [visibility, reason, repo],
+  );
+  if (!changes) return false;
 
   if (visibility === "blocked") {
     await deletePrefix(env, `${repo}/`);
     await deletePrefix(env, `hosted/${repo}/`);
-    await env.DB.batch([
-      env.DB.prepare("UPDATE hosted_blobs SET complete = 0, verified = 0, upload_id = NULL WHERE repo = ?").bind(repo),
-      env.DB.prepare("DELETE FROM hosted_blob_parts WHERE repo = ?").bind(repo),
-    ]);
+    await withTransaction(env, async (client) => {
+      await client.query("UPDATE hosted_blobs SET complete = false, verified = false, upload_id = NULL WHERE repo = $1", [repo]);
+      await client.query("DELETE FROM hosted_blob_parts WHERE repo = $1", [repo]);
+    });
   }
   if (visibility === "published" || visibility === "listed") {
     await clearTakedown(env, target, reason);
   }
+  await markExploreFacetsDirty(env).catch(() => {});
   await noteListing(env, repo, before, actor, localAuthorCheck(env)).catch((e) => console.error("noteListing failed", repo, e));
   return true;
 }
 
-export async function deleteGizlet(env: Pick<Env, "DB" | "BUCKET">, repo: string): Promise<boolean> {
-  await env.DB.prepare("INSERT OR IGNORE INTO deleted_gizlets (repo) SELECT repo FROM gizlets WHERE repo = ?").bind(repo).run();
-  const deleted = await env.DB.prepare("SELECT purged_at FROM deleted_gizlets WHERE repo = ?")
-    .bind(repo)
-    .first<{ purged_at: number }>();
+export async function deleteGizlet(env: PgEnv & Pick<Env, "BUCKET">, repo: string): Promise<boolean> {
+  const pool = pgWrite(env);
+  await queryExec(
+    pool,
+    "INSERT INTO deleted_gizlets (repo) SELECT repo FROM gizlets WHERE repo = $1 ON CONFLICT (repo) DO NOTHING",
+    [repo],
+  );
+  const deleted = await queryOne<{ purged_at: Date | string | null }>(pool, "SELECT purged_at FROM deleted_gizlets WHERE repo = $1", [repo]);
   if (!deleted) return false;
   if (!deleted.purged_at) {
     await deletePrefix(env, `${repo}/`);
     await deletePrefix(env, `hosted/${repo}/`);
-    await env.DB.prepare("UPDATE deleted_gizlets SET purged_at = ? WHERE repo = ?").bind(Date.now(), repo).run();
+    await queryExec(pool, "UPDATE deleted_gizlets SET purged_at = $1 WHERE repo = $2", [new Date(), repo]);
   }
+  await markExploreFacetsDirty(env).catch(() => {});
   return true;
 }
 
 /** Requeue a release onto the shared gizlet-mirror Queue (bumping revision and resetting status to pending). */
 export async function requeueRelease(
-  env: Pick<Env, "DB" | "MIRROR">,
+  env: PgEnv & Pick<Env, "MIRROR">,
   repo: string,
   tag: string,
 ): Promise<ReleaseRow | null> {
-  const now = Date.now();
-  const updated = await env.DB.prepare(
-    `UPDATE releases
-        SET status = 'pending', error = NULL, mirrored = 0, scan = NULL, scan_report = NULL, updated_at = ?, revision = revision + 1
-      WHERE repo = ? AND tag = ? RETURNING *`,
-  )
-    .bind(now, repo, tag)
-    .first<ReleaseRow>();
+  const nowDate = new Date();
+  const updated = await withTransaction(env, async (client) => {
+    const rel = await queryOne<ReleaseRow>(
+      client,
+      `UPDATE releases
+          SET status = 'pending', error = NULL, mirrored = false, scan = NULL, scan_report = NULL, updated_at = $1, revision = revision + 1
+        WHERE repo = $2 AND tag = $3 RETURNING *`,
+      [nowDate, repo, tag],
+    );
+    if (!rel) return null;
+    await client.query("UPDATE packages SET revision = $1 WHERE repo = $2 AND tag = $3", [rel.revision, repo, tag]);
+    await rescore(env, repo, client);
+    return rel;
+  });
   if (!updated) return null;
-  await env.DB.prepare("UPDATE packages SET revision = ? WHERE repo = ? AND tag = ?")
-    .bind(updated.revision, repo, tag)
-    .run();
-  await rescore(env, repo);
+  await markExploreFacetsDirty(env).catch(() => {});
   await env.MIRROR.send({ repo, tag, revision: updated.revision });
   return updated;
 }
 
 const INFECTED_PACKAGES = `EXISTS (
   SELECT 1 FROM packages p WHERE p.repo = releases.repo AND p.tag = releases.tag AND p.revision = releases.revision AND p.sha256 IN (SELECT sha256 FROM infected)
+) OR EXISTS (
+  SELECT 1 FROM release_assets a WHERE a.repo = releases.repo AND a.tag = releases.tag AND a.revision = releases.revision AND a.sha256 IN (SELECT sha256 FROM infected)
 ) OR EXISTS (
   SELECT 1 FROM package_lineage l WHERE l.repo = releases.repo AND l.tag = releases.tag AND l.source_sha256 IN (SELECT sha256 FROM infected)
 )`;
@@ -220,54 +229,64 @@ const INFECTED_PACKAGES = `EXISTS (
  * delete infected package objects and hosted blobs from R2, roll back stable_tag if affected, and rescore.
  */
 export async function reportInfected(
-  env: Pick<Env, "DB" | "BUCKET" | "MIRROR">,
+  env: PgEnv & Pick<Env, "BUCKET" | "MIRROR">,
   job: { repo: string; tag: string; revision: number },
   reportJson: string,
   errorText: string,
 ): Promise<{ matched: boolean; affected: { repo: string; tag: string; revision: number }[]; quarantinedCount: number }> {
-  const now = Date.now();
-  const [marked, , failed] = await env.DB.batch<{ repo: string; tag: string; revision: number }>([
-    env.DB.prepare(
-      "UPDATE releases SET scan = 'infected', scan_report = ?, status = 'failed', error = ?, updated_at = ? WHERE repo = ? AND tag = ? AND revision = ? RETURNING repo, tag, revision",
-    ).bind(reportJson, errorText, now, job.repo, job.tag, job.revision),
-    env.DB.prepare(
+  const nowDate = new Date();
+  const { marked, failed } = await withTransaction(env, async (client) => {
+    const m = await queryAll<{ repo: string; tag: string; revision: number }>(
+      client,
+      `UPDATE releases SET scan = 'infected', scan_report = $1::jsonb, status = 'failed', error = $2, updated_at = $3
+        WHERE repo = $4 AND tag = $5 AND revision = $6
+       RETURNING repo, tag, revision`,
+      [reportJson, errorText, nowDate, job.repo, job.tag, job.revision],
+    );
+    if (m.length === 0) {
+      return { marked: m, failed: [] as { repo: string; tag: string; revision: number }[] };
+    }
+    await client.query(
       `${TAINTED_LINEAGE_CTE}
-       INSERT OR IGNORE INTO infected (sha256, repo, tag, error, created_at)
-       SELECT sha256, ?1, ?2, ?4, ?5
+       INSERT INTO infected (sha256, repo, tag, error, created_at)
+       SELECT sha256, $1, $2, $4, $5
          FROM tainted
-        WHERE EXISTS (SELECT 1 FROM releases WHERE repo = ?1 AND tag = ?2 AND revision = ?3 AND scan = 'infected')`,
-    ).bind(job.repo, job.tag, job.revision, errorText, now),
-    env.DB.prepare(
-      `UPDATE releases SET status = 'failed', error = ?1, updated_at = ?2
-        WHERE status != 'failed'
-          AND EXISTS (SELECT 1 FROM releases WHERE repo = ?3 AND tag = ?4 AND revision = ?5 AND scan = 'infected')
+       ON CONFLICT (sha256) DO NOTHING`,
+      [job.repo, job.tag, job.revision, errorText, nowDate],
+    );
+    const f = await queryAll<{ repo: string; tag: string; revision: number }>(
+      client,
+      `UPDATE releases SET status = 'failed', error = $1, updated_at = $2
+        WHERE status <> 'failed'
           AND (${INFECTED_PACKAGES})
        RETURNING repo, tag, revision`,
-    ).bind(errorText, now, job.repo, job.tag, job.revision),
-  ]);
+      [errorText, nowDate],
+    );
+    return { marked: m, failed: f };
+  });
 
-  if ((marked?.results?.length ?? 0) === 0) {
+  if (marked.length === 0) {
     return { matched: false, affected: [], quarantinedCount: 0 };
   }
 
   const affectedMap = new Map<string, { repo: string; tag: string; revision: number }>();
-  for (const row of [...(marked?.results ?? []), ...(failed?.results ?? [])]) {
+  for (const row of [...marked, ...failed]) {
     affectedMap.set(`${row.repo}\0${row.tag}`, row);
   }
   const affected = [...affectedMap.values()];
 
+  const pool = pgWrite(env);
   // Purge infected hosted blobs immediately from R2 and mark incomplete
-  const { results: blobs } = await env.DB.prepare(
+  const blobs = await queryAll<{ repo: string; sha256: string; object: string }>(
+    pool,
     "SELECT repo, sha256, object FROM hosted_blobs WHERE sha256 IN (SELECT sha256 FROM infected)",
-  ).all<{ repo: string; sha256: string; object: string }>();
+  );
   if (blobs.length) {
     await env.BUCKET.delete(blobs.map((b) => b.object)).catch(() => {});
-    await env.DB.batch([
-      env.DB.prepare(
-        "UPDATE hosted_blobs SET complete = 0, verified = 0, upload_id = NULL WHERE sha256 IN (SELECT sha256 FROM infected)",
-      ),
-      env.DB.prepare("DELETE FROM hosted_blob_parts WHERE sha256 IN (SELECT sha256 FROM infected)"),
-    ]);
+    await withTransaction(env, async (client) => {
+      await client.query("UPDATE hosted_blobs SET complete = false, verified = false, upload_id = NULL WHERE sha256 IN (SELECT sha256 FROM infected)");
+      await client.query("DELETE FROM hosted_blob_parts WHERE sha256 IN (SELECT sha256 FROM infected)");
+    });
   }
 
   // Delete mirrored package prefixes, roll back stable_tag if broken, and rescore each affected repo
@@ -278,15 +297,17 @@ export async function reportInfected(
   }
 
   for (const repo of repos) {
-    const g = await env.DB.prepare("SELECT stable_tag, previous_stable_tag, latest_tag FROM gizlets WHERE repo = ?")
-      .bind(repo)
-      .first<{ stable_tag: string | null; previous_stable_tag: string | null; latest_tag: string | null }>();
+    const g = await queryOne<{ stable_tag: string | null; previous_stable_tag: string | null; latest_tag: string | null }>(
+      pool,
+      "SELECT stable_tag, previous_stable_tag, latest_tag FROM gizlets WHERE repo = $1",
+      [repo],
+    );
     if (!g) continue;
-    const { results: ready } = await env.DB.prepare(
-      "SELECT tag, version FROM releases WHERE repo = ? AND status = 'ready' ORDER BY published_at DESC",
-    )
-      .bind(repo)
-      .all<{ tag: string; version: string }>();
+    const ready = await queryAll<{ tag: string; version: string }>(
+      pool,
+      "SELECT tag, version FROM releases WHERE repo = $1 AND status = 'ready' ORDER BY published_at DESC",
+      [repo],
+    );
     const readySet = new Set(ready.map((r) => r.tag));
     let nextStable = g.stable_tag;
     let nextPrev = g.previous_stable_tag && readySet.has(g.previous_stable_tag) ? g.previous_stable_tag : null;
@@ -295,13 +316,14 @@ export async function reportInfected(
       nextPrev = null;
     }
     const nextLatest = (nextStable ? ready.find((r) => r.tag === nextStable) : undefined) ?? ready[0] ?? null;
-    await env.DB.prepare(
-      "UPDATE gizlets SET stable_tag = ?, previous_stable_tag = ?, latest_tag = ?, version = ? WHERE repo = ?",
-    )
-      .bind(nextStable, nextPrev, nextLatest?.tag ?? null, nextLatest?.version ?? null, repo)
-      .run();
+    await queryExec(
+      pool,
+      "UPDATE gizlets SET stable_tag = $1, previous_stable_tag = $2, latest_tag = $3, version = $4 WHERE repo = $5",
+      [nextStable, nextPrev, nextLatest?.tag ?? null, nextLatest?.version ?? null, repo],
+    );
     await rescore(env, repo);
   }
 
+  await markExploreFacetsDirty(env).catch(() => {});
   return { matched: true, affected, quarantinedCount: affected.length };
 }

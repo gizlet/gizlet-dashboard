@@ -3,21 +3,22 @@ import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
 import { listSeasons, maintainFame, scheduleSeason, seasonJson, TIERS, validateThresholds } from "../lib/fame.ts";
+import { fromMs, queryAll, queryOne, sqlBinder } from "../lib/pg.ts";
 
 export const fameRoutes = new Hono<{ Bindings: Env }>();
 
 fameRoutes.get("/api/v1/fame/seasons", (c) =>
-  withStaff(c, { role: "admin" }, async () => {
-    const [seasons, pendingRes, eventsCountRes] = await Promise.all([
+  withStaff(c, { role: "admin" }, async (_actor, pool) => {
+    const [seasons, pendingRows, eventsCountRes] = await Promise.all([
       listSeasons(c.env),
-      c.env.DB.prepare("SELECT kind, count(*) AS n FROM fame_pending GROUP BY kind").all<{ kind: string; n: number }>(),
-      c.env.DB.prepare("SELECT count(*) AS n FROM fame_events WHERE created_at > ?")
-        .bind(Date.now() - 30 * 24 * 60 * 60 * 1000)
-        .first<{ n: number }>(),
+      queryAll<{ kind: string; n: number }>(pool, "SELECT kind, count(*) AS n FROM fame_pending GROUP BY kind"),
+      queryOne<{ n: number }>(pool, "SELECT count(*) AS n FROM fame_events WHERE created_at > $1", [
+        fromMs(Date.now() - 30 * 24 * 60 * 60 * 1000),
+      ]),
     ]);
     const now = Date.now();
     const pending: Record<string, number> = {};
-    for (const row of pendingRes.results) pending[row.kind] = Number(row.n);
+    for (const row of pendingRows) pending[row.kind] = Number(row.n);
     return c.json(
       {
         seasons: seasons.map((s) => seasonJson(s, now)),
@@ -95,25 +96,33 @@ fameRoutes.post("/api/v1/fame/maintain", (c) =>
 );
 
 fameRoutes.get("/api/v1/fame/events", (c) =>
-  withStaff(c, { role: "admin" }, async () => {
+  withStaff(c, { role: "admin" }, async (_actor, pool) => {
     const action = c.req.query("action");
     const repo = c.req.query("repo")?.trim().toLowerCase();
     const limit = Math.min(100, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
     const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
 
-    const where = ["e.created_at > ?1"];
-    const binds: unknown[] = [Date.now() - 30 * 24 * 60 * 60 * 1000];
-    const bind = (v: unknown) => {
-      binds.push(v);
-      return `?${binds.length}`;
-    };
+    const { params, bind } = sqlBinder([fromMs(Date.now() - 30 * 24 * 60 * 60 * 1000)]);
+    const where = ["e.created_at > $1"];
     if (action) where.push(`e.action = ${bind(action)}`);
     if (repo) {
       const p = bind(`%${repo.replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
       where.push(`lower(e.repo) LIKE ${p} ESCAPE '\\'`);
     }
 
-    const { results } = await c.env.DB.prepare(
+    const results = await queryAll<{
+      id: number;
+      created_at: Date | string;
+      user_id: string | null;
+      user_name: string | null;
+      user_handle: string | null;
+      repo: string;
+      action: string;
+      outcome: string;
+      user_points: number | null;
+      gizlet_points: number | null;
+    }>(
+      pool,
       `SELECT e.id, e.created_at, e.user_id, e.user_name, e.user_handle, e.repo, e.action,
               coalesce(v.outcome, e.outcome) AS outcome, r.user_points, r.gizlet_points
          FROM fame_events e
@@ -122,20 +131,8 @@ fameRoutes.get("/api/v1/fame/events", (c) =>
         WHERE ${where.join(" AND ")}
         ORDER BY e.id DESC
         LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
-    )
-      .bind(...binds)
-      .all<{
-        id: number;
-        created_at: number;
-        user_id: string | null;
-        user_name: string | null;
-        user_handle: string | null;
-        repo: string;
-        action: string;
-        outcome: string;
-        user_points: number | null;
-        gizlet_points: number | null;
-      }>();
+      params,
+    );
 
     const more = results.length > limit;
     return c.json(

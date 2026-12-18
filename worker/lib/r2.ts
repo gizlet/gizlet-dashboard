@@ -13,7 +13,7 @@ export async function deletePrefix(env: Pick<Env, "BUCKET">, prefix: string): Pr
 }
 
 export async function pruneRevisions(env: Pick<Env, "BUCKET">, repo: string, tag: string, revision: number): Promise<void> {
-  for (const root of [packagesRoot(repo, tag), `${repo}/${tag}/device/`, `${repo}/${tag}/web/`]) {
+  for (const root of [packagesRoot(repo, tag), `${repo}/${tag}/assets/`, `${repo}/${tag}/device/`, `${repo}/${tag}/web/`]) {
     const old: string[] = [];
     let cursor: string | undefined;
     do {
@@ -41,9 +41,11 @@ export const TAINTED_LINEAGE_CTE = `WITH RECURSIVE
      WHERE p.sha256 IS NOT NULL
   ),
   tainted(sha256) AS (
-    SELECT sha256 FROM packages WHERE repo = ?1 AND tag = ?2 AND revision = ?3 AND sha256 IS NOT NULL
+    SELECT sha256 FROM packages WHERE repo = $1 AND tag = $2 AND revision = $3 AND sha256 IS NOT NULL
     UNION
-    SELECT source_sha256 FROM package_lineage WHERE repo = ?1 AND tag = ?2
+    SELECT sha256 FROM release_assets WHERE repo = $1 AND tag = $2 AND revision = $3 AND sha256 IS NOT NULL
+    UNION
+    SELECT source_sha256 FROM package_lineage WHERE repo = $1 AND tag = $2
     UNION
     SELECT e.b FROM tainted t JOIN edges e ON e.a = t.sha256
   )`;

@@ -1,7 +1,8 @@
 import { createHash, timingSafeEqual as nodeTimingSafeEqual } from "node:crypto";
-import { Pool } from "pg";
+import type { Pool } from "pg";
 import type { Context } from "hono";
 import type { Env } from "./env.ts";
+import { withPgPool, type PgEnv } from "./lib/pg.ts";
 import { dbRolesOf, effectiveRoles, hasRole, isBootstrapAdmin, type Role } from "./lib/roles.ts";
 
 export const PUBLISH_CLIENT = "gizlet-publish";
@@ -186,16 +187,11 @@ async function lookupSessionReadOnly(
 }
 
 export async function withPg<T>(
-  env: Pick<Env, "HYPERDRIVE">,
-  ctx: { waitUntil(p: Promise<unknown>): void },
+  env: PgEnv,
+  _ctx: { waitUntil(p: Promise<unknown>): void },
   fn: (pool: Pool) => Promise<T>,
 ): Promise<T> {
-  const pool = new Pool({ connectionString: env.HYPERDRIVE.connectionString, max: 1 });
-  try {
-    return await fn(pool);
-  } finally {
-    ctx.waitUntil(pool.end().catch(() => {}));
-  }
+  return withPgPool(env, fn);
 }
 
 async function lookupApiKeyAccount(pool: Pool, key: string): Promise<{ user: DashboardUser; scopes: string[] } | null> {
@@ -400,7 +396,7 @@ export function clearSessionCookieHeaders(env: Pick<Env, "SITE_ORIGIN">): string
 
 export function apiError(
   c: Context<{ Bindings: Env }>,
-  status: 400 | 401 | 403 | 404 | 409 | 413 | 500 | 502,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 500 | 502 | 503,
   code: string,
   message: string,
   extra: Record<string, unknown> = {},

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local full-stack development server:
 #   - Mock gizlet.io catalog + GitHub API (tests/fixtures/server.mjs)
-#   - Local PGlite + D1 (gizlet, gizlet-dashboard, gizlet-status)
+#   - Local PGlite + D1 (gizlet-status)
 #   - Wrangler Worker on http://127.0.0.1:8788 (with DEV_HOST_OVERRIDE=1)
 #   - Vite HMR dev server on http://127.0.0.1:5173 (proxying /api and /blog-frame to :8788)
 set -euo pipefail

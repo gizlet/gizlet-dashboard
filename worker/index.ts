@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { Env } from "./env.ts";
 import { apiError, normalizeOrigin } from "./auth.ts";
+import { withPgScope } from "./lib/pg.ts";
 import { BLOG_IMAGE_NAME, blogImageKey } from "./lib/blog-images.ts";
 import { frameCsp, previewPageHtml } from "./lib/frames.ts";
 import { sessionRoutes } from "./routes/session.ts";
@@ -29,6 +30,14 @@ app.use("*", async (c, next) => {
   if (path !== "/blog-frame/preview") {
     c.res.headers.set("x-frame-options", "DENY");
   }
+});
+
+// Reject mutating API requests during brief cutover read-only maintenance.
+app.use("/api/*", async (c, next) => {
+  if (c.env.READ_ONLY_MAINTENANCE === "1" && c.req.method !== "GET" && c.req.method !== "HEAD") {
+    return apiError(c, 503, "maintenance", "Service is in brief read-only maintenance");
+  }
+  return next();
 });
 
 // Sandboxed preview frame for Blog CMS (opaque origin: no allow-same-origin, framed only by DASHBOARD_ORIGIN).
@@ -131,4 +140,10 @@ app.onError((err, c) => {
   return apiError(c, 500, "internal", "Internal server error");
 });
 
-export default app;
+export { app };
+
+export default {
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return withPgScope(env, ctx, (trackedCtx) => Promise.resolve(app.fetch(request, env, trackedCtx)));
+  },
+};

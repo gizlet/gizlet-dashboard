@@ -5,6 +5,7 @@ import { hasRole } from "../lib/roles.ts";
 import { postJson, listPosts } from "../lib/blog.ts";
 import { queryOverviewHttpSummary } from "../lib/analytics.ts";
 import { fillDailySeries, parseOverviewRange, utcDayWindow } from "../lib/overview.ts";
+import { queryAll, queryOne } from "../lib/pg.ts";
 import { parseJson } from "../lib/registry.ts";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
@@ -44,17 +45,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
       httpSummary,
     ] = await Promise.all([
       canGizlets
-        ? c.env.DB.prepare(
-            `SELECT
-               count(*) AS total,
-               sum(visibility = 'listed' AND kind != 'runtime') AS listed,
-               sum(visibility = 'published' AND kind != 'runtime') AS published,
-               sum(kind = 'runtime') AS runtimes,
-               sum(visibility = 'unpublished') AS unpublished,
-               sum(visibility = 'blocked') AS blocked,
-               sum(downloads) AS total_downloads
-             FROM gizlets`,
-          ).first<{
+        ? queryOne<{
             total: number;
             listed: number;
             published: number;
@@ -62,56 +53,67 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             unpublished: number;
             blocked: number;
             total_downloads: number;
-          }>()
+          }>(
+            pool,
+            `SELECT
+               count(*) AS total,
+               count(*) FILTER (WHERE visibility = 'listed' AND kind <> 'runtime') AS listed,
+               count(*) FILTER (WHERE visibility = 'published' AND kind <> 'runtime') AS published,
+               count(*) FILTER (WHERE kind = 'runtime') AS runtimes,
+               count(*) FILTER (WHERE visibility = 'unpublished') AS unpublished,
+               count(*) FILTER (WHERE visibility = 'blocked') AS blocked,
+               coalesce(sum(downloads), 0) + coalesce((SELECT sum(delta) FROM download_counters), 0) AS total_downloads
+             FROM gizlets`,
+          )
         : Promise.resolve(null),
       canGizlets
-        ? c.env.DB.prepare(
+        ? queryOne<{ n: number }>(
+            pool,
             `SELECT count(*) AS n
                FROM gizlets g
                JOIN releases r ON r.repo = g.repo AND r.tag = g.latest_tag AND r.status = 'ready'
-              WHERE g.visibility = 'published' AND g.visibility_locked = 0 AND g.publish = 1 AND g.kind != 'runtime'`,
-          ).first<{ n: number }>()
+              WHERE g.visibility = 'published' AND NOT g.visibility_locked AND g.publish AND g.kind <> 'runtime'`,
+          )
         : Promise.resolve(null),
       canGizlets
-        ? c.env.DB.prepare(
-            `SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day,
-                    sum(action = 'download') AS downloads,
+        ? queryAll<{ day: string; downloads: number; events: number }>(
+            pool,
+            `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+                    count(*) FILTER (WHERE action = 'download') AS downloads,
                     count(*) AS events
                FROM fame_events
-              WHERE created_at >= ?
-              GROUP BY day
-              ORDER BY day ASC`,
+              WHERE created_at >= $1::timestamptz
+              GROUP BY 1
+              ORDER BY 1 ASC`,
+            [dayWindow.startIso],
           )
-            .bind(dayWindow.startMs)
-            .all<{ day: string; downloads: number; events: number }>()
-            .then((r) => r.results)
         : Promise.resolve([]),
       canGizlets
-        ? c.env.DB.prepare(
-            `SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day,
+        ? queryAll<{ day: string; new_apps: number }>(
+            pool,
+            `SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
                     count(*) AS new_apps
                FROM gizlets
-              WHERE kind != 'runtime'
+              WHERE kind <> 'runtime'
                 AND latest_tag IS NOT NULL
-                AND created_at >= ?
-              GROUP BY day
-              ORDER BY day ASC`,
+                AND created_at >= $1::timestamptz
+              GROUP BY 1
+              ORDER BY 1 ASC`,
+            [dayWindow.startIso],
           )
-            .bind(dayWindow.startMs)
-            .all<{ day: string; new_apps: number }>()
-            .then((r) => r.results)
         : Promise.resolve(null),
       canGizlets
-        ? c.env.DB.prepare(
+        ? queryAll<{ day: string; releases: number }>(
+            pool,
             `WITH publish_events AS (
                SELECT r.repo,
                       r.tag,
                       r.published_at AS ts
                  FROM releases r
                  LEFT JOIN gizlets g ON g.repo = r.repo
-                WHERE coalesce(g.kind, 'app') != 'runtime'
+                WHERE coalesce(g.kind, 'app') <> 'runtime'
                   AND r.status = 'ready'
-                  AND r.published_at >= ?1
+                  AND r.published_at >= $1::timestamptz
                   AND NOT EXISTS (
                     SELECT 1
                       FROM hosted_builds hb
@@ -128,44 +130,41 @@ overviewRoutes.get("/api/v1/overview", (c) =>
                  LEFT JOIN releases r
                    ON r.repo = hb.repo
                   AND r.tag = coalesce(nullif(hb.tag, ''), 'v' || hb.version || '-dev.' || hb.build)
-                WHERE coalesce(g.kind, 'app') != 'runtime'
+                WHERE coalesce(g.kind, 'app') <> 'runtime'
                   AND hb.status = 'submitted'
                   AND coalesce(r.status, 'ready') = 'ready'
-                  AND coalesce(hb.submitted_at, hb.created_at) >= ?1
+                  AND coalesce(hb.submitted_at, hb.created_at) >= $1::timestamptz
              )
-             SELECT strftime('%Y-%m-%d', ts / 1000, 'unixepoch') AS day,
+             SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
                     count(*) AS releases
                FROM publish_events
-              GROUP BY day
-              ORDER BY day ASC`,
+              GROUP BY 1
+              ORDER BY 1 ASC`,
+            [dayWindow.startIso],
           )
-            .bind(dayWindow.startMs)
-            .all<{ day: string; releases: number }>()
-            .then((r) => r.results)
         : Promise.resolve(null),
       canGizlets
-        ? c.env.DB.prepare(
+        ? queryAll<{
+            repo: string;
+            name: string;
+            names: unknown;
+            owner: string;
+            kind: string;
+            platform: string | null;
+            version: string | null;
+            latest_tag: string | null;
+            updated_at: Date | string;
+            release_warnings: unknown;
+          }>(
+            pool,
             `SELECT g.repo, g.name, g.names, g.owner, g.kind, g.platform, g.version, g.latest_tag, g.updated_at,
                     r.warnings AS release_warnings
                FROM gizlets g
                JOIN releases r ON r.repo = g.repo AND r.tag = g.latest_tag AND r.status = 'ready'
-              WHERE g.visibility = 'published' AND g.visibility_locked = 0 AND g.publish = 1 AND g.kind != 'runtime'
+              WHERE g.visibility = 'published' AND NOT g.visibility_locked AND g.publish AND g.kind <> 'runtime'
               ORDER BY g.updated_at DESC
               LIMIT 12`,
           )
-            .all<{
-              repo: string;
-              name: string;
-              names: string;
-              owner: string;
-              kind: string;
-              platform: string | null;
-              version: string | null;
-              latest_tag: string | null;
-              updated_at: number;
-              release_warnings: string;
-            }>()
-            .then((r) => r.results)
         : Promise.resolve([]),
       canBlog ? listPosts(c.env) : Promise.resolve([]),
       c.env.STATUS_DB.prepare(
@@ -185,12 +184,12 @@ overviewRoutes.get("/api/v1/overview", (c) =>
       isAdmin
         ? pool
             .query<{
-              users: string;
-              active_devices: string;
-              active_os_devices: string;
-              active_desktop_devices: string;
-              active_publish_devices: string;
-              cloud_profiles: string;
+              users: number;
+              active_devices: number;
+              active_os_devices: number;
+              active_desktop_devices: number;
+              active_publish_devices: number;
+              cloud_profiles: number;
             }>(
               `SELECT
                  (SELECT count(*) FROM "user") AS users,
@@ -227,7 +226,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
         : Promise.resolve(null),
       isAdmin
         ? pool
-            .query<{ day: string; users: number | string }>(
+            .query<{ day: string; users: number }>(
               `SELECT to_char(date_trunc('day', "createdAt" AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day,
                       count(*)::int AS users
                  FROM "user"
@@ -239,7 +238,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             .then((r) => r.rows)
             .catch((err) => {
               console.error("Failed to query daily user registrations", err);
-              return [] as { day: string; users: number | string }[];
+              return [] as { day: string; users: number }[];
             })
         : Promise.resolve(null),
       isAdmin ? queryOverviewHttpSummary(c.env).catch(() => null) : Promise.resolve(null),

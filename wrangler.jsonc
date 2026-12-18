@@ -18,17 +18,6 @@
   },
   "d1_databases": [
     {
-      "binding": "DB",
-      "database_name": "gizlet",
-      "database_id": "aea72ef2-aafb-4a5a-b6dc-047c9953788f"
-    },
-    {
-      "binding": "DASHBOARD_DB",
-      "database_name": "gizlet-dashboard",
-      "database_id": "6a8ef7c9-1b0b-43e8-8e1b-64c065fca4d1",
-      "migrations_dir": "migrations/d1"
-    },
-    {
       "binding": "STATUS_DB",
       "database_name": "gizlet-status",
       "database_id": "4f71069c-90fe-469a-ab65-8cd7313ef6be"
@@ -57,7 +46,8 @@
     "BOOTSTRAP_ADMINS": "id:db4XofOCGD8kAKaW8KL3zNfAyVOa6aeK",
     "CF_ACCOUNT_ID": "19c604061338bbbcbb3ac93646f944d7",
     "ANALYTICS_DATASET": "gizlet_http_v1",
-    "DEV_HOST_OVERRIDE": "0"
+    "DEV_HOST_OVERRIDE": "0",
+    "READ_ONLY_MAINTENANCE": "0"
   },
   "observability": { "enabled": true }
 }

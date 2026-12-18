@@ -77,13 +77,8 @@ jobs:
       - run: pnpm test:unit
       - name: Build dashboard SPA
         run: pnpm build
-      - name: Verify dedicated migrations locally
-        run: |
-          if [[ -d migrations/pg ]]; then
-            node scripts/pg.ts verify-local
-          elif [[ -d migrations/d1 ]]; then
-            pnpm exec wrangler d1 migrations apply gizlet-dashboard --local
-          fi
+      - name: Verify dedicated dashboard Postgres migrations locally
+        run: node scripts/pg.ts verify-local
       - name: Bundle the Worker
         run: pnpm exec wrangler deploy --dry-run --minify --outdir "$RUNNER_TEMP/bundle"
       - name: Install Hurl
@@ -167,8 +162,8 @@ jobs:
           done
       - name: Build dashboard SPA
         run: pnpm build
-      - name: Migrate dedicated audit D1
-        run: pnpm exec wrangler d1 migrations apply gizlet-dashboard --remote
+      - name: Migrate dedicated dashboard Postgres schema
+        run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts migrate
       - name: Deploy Worker
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
