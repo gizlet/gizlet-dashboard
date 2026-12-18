@@ -106,6 +106,11 @@ export async function claimLink(
     : "EXISTS (SELECT 1 FROM gizlets WHERE repo = $3)";
 
   const claimedChanges = await withTransaction(env, async (client) => {
+    // Serialize claims in deterministic global order: short id first, then sorted gizlet keys (deadlock-free).
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`link:id:${id}`]);
+    for (const k of [...new Set(keys)].sort()) {
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`link:gizlet:${k}`]);
+    }
     await client.query(
       `UPDATE links SET expires_at = $1
         WHERE expires_at IS NULL AND gizlet = ANY($2::text[]) AND id <> $3

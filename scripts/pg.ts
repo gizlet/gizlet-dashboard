@@ -180,26 +180,18 @@ export async function verifyCutoverReady(
   options: { recordMarker?: boolean } = {},
 ): Promise<void> {
   const { recordMarker = false } = options;
-  const checks = [
-    { table: "dashboard.audit_logs" as const, d1Table: "audit_logs" },
-    { table: "dashboard.operator_notes" as const, d1Table: "operator_notes" },
-  ];
+  const tables = ["dashboard.audit_logs", "dashboard.operator_notes"] as const;
   const marker = await pool.query<{ name: string }>(
     `SELECT name FROM dashboard._migrations WHERE name = '__d1_backfill_verified'`,
   );
   const alreadyVerified = marker.rows.length > 0;
-  let checkedLegacyD1 = false;
 
-  for (const { table, d1Table } of checks) {
+  // Always enforce IDENTITY sequence alignment even after cutover completes.
+  for (const table of tables) {
     const pgStats = (
-      await pool.query<{ cnt: string; max_id: string | null }>(
-        `SELECT count(*)::text AS cnt, max(id)::text AS max_id FROM ${table}`,
-      )
+      await pool.query<{ max_id: string | null }>(`SELECT max(id)::text AS max_id FROM ${table}`)
     ).rows[0]!;
-    const pgCount = Number(pgStats.cnt);
     const pgMaxId = Number(pgStats.max_id ?? 0);
-
-    // Ensure IDENTITY sequence will never collide with backfilled IDs.
     if (pgMaxId > 0) {
       const seqNameRow = (
         await pool.query<{ seq: string | null }>(`SELECT pg_get_serial_sequence($1, 'id') AS seq`, [table])
@@ -220,30 +212,116 @@ export async function verifyCutoverReady(
         );
       }
     }
+  }
 
-    if (alreadyVerified) continue;
+  if (alreadyVerified) {
+    console.log("verified dashboard cutover marker (__d1_backfill_verified) and IDENTITY sequences");
+    return;
+  }
 
-    // Compare against legacy D1 if credentials are available and legacy D1 still exists.
-    const d1Rows = await queryD1<{ cnt: number; max_id: number | null }>(
-      `SELECT COUNT(*) AS cnt, MAX(id) AS max_id FROM ${d1Table}`,
-    );
-    if (d1Rows !== null) {
-      checkedLegacyD1 = true;
-      const d1Count = Number(d1Rows[0]?.cnt ?? 0);
-      const d1MaxId = Number(d1Rows[0]?.max_id ?? 0);
-      if (pgCount < d1Count || (d1MaxId > 0 && pgMaxId < d1MaxId)) {
-        throw new Error(
-          `${table} backfill incomplete: Postgres has ${pgCount} rows (max_id=${pgMaxId}) while legacy D1 ${d1Table} has ${d1Count} rows (max_id=${d1MaxId}). Run \`node scripts/pg.ts backfill-d1\` before deploying.`,
-        );
-      }
-      console.log(`verified ${table}: pg=${pgCount} (max_id=${pgMaxId}) >= d1=${d1Count} (max_id=${d1MaxId})`);
-    } else {
-      console.log(`verified ${table}: pg=${pgCount} (max_id=${pgMaxId}); legacy D1 skipped/retired`);
+  // Row-by-row identity and content parity against legacy D1 (catches both missing late writes
+  // and ID collisions where a post-deploy Postgres row reused a late legacy D1 ID).
+  const d1Audits = await queryD1<Record<string, unknown>>(
+    "SELECT id, created_at, actor_user_id, actor_email, actor_type, action, target_type, target_id, reason FROM audit_logs ORDER BY id ASC",
+  );
+  const d1Notes = await queryD1<Record<string, unknown>>(
+    "SELECT id, target_type, target_id, author_user_id, author_name, body, created_at FROM operator_notes ORDER BY id ASC",
+  );
+  if (d1Audits === null || d1Notes === null) {
+    console.log("verified dashboard IDENTITY sequences; legacy D1 skipped/retired");
+    return;
+  }
+
+  const pgAudits = new Map(
+    (
+      await pool.query<{
+        id: string;
+        created_at: Date;
+        actor_user_id: string | null;
+        actor_email: string | null;
+        actor_type: string;
+        action: string;
+        target_type: string;
+        target_id: string;
+        reason: string | null;
+      }>(
+        "SELECT id::text AS id, created_at, actor_user_id, actor_email, actor_type, action, target_type, target_id, reason FROM dashboard.audit_logs",
+      )
+    ).rows.map((r) => [Number(r.id), r]),
+  );
+
+  for (const d1 of d1Audits) {
+    const id = Number(d1.id);
+    const pgRow = pgAudits.get(id);
+    if (!pgRow) {
+      throw new Error(
+        `dashboard.audit_logs backfill incomplete: legacy D1 row id=${id} is missing in Postgres. Freeze legacy writes and run \`node scripts/pg.ts backfill-d1\`.`,
+      );
+    }
+    const d1Ms = Number(d1.created_at);
+    const pgMs = Math.round(pgRow.created_at.getTime());
+    if (
+      pgMs !== d1Ms ||
+      pgRow.action !== String(d1.action) ||
+      pgRow.target_type !== String(d1.target_type) ||
+      pgRow.target_id !== String(d1.target_id) ||
+      pgRow.actor_type !== String(d1.actor_type ?? "session") ||
+      (pgRow.actor_user_id ?? null) !== (d1.actor_user_id ?? null) ||
+      (pgRow.actor_email ?? null) !== (d1.actor_email ?? null) ||
+      (pgRow.reason ?? null) !== (d1.reason ?? null)
+    ) {
+      throw new Error(
+        `dashboard.audit_logs parity mismatch on id=${id}: legacy D1 row does not match Postgres row (possible un-frozen late D1 write / ID collision).`,
+      );
     }
   }
 
-  // Only record permanent cutover completion when explicitly instructed (post-deploy, once D1 writes are stopped).
-  if (recordMarker && !alreadyVerified && checkedLegacyD1) {
+  const pgNotes = new Map(
+    (
+      await pool.query<{
+        id: string;
+        target_type: string;
+        target_id: string;
+        author_user_id: string;
+        author_name: string;
+        body: string;
+        created_at: Date;
+      }>(
+        "SELECT id::text AS id, target_type, target_id, author_user_id, author_name, body, created_at FROM dashboard.operator_notes",
+      )
+    ).rows.map((r) => [Number(r.id), r]),
+  );
+
+  for (const d1 of d1Notes) {
+    const id = Number(d1.id);
+    const pgRow = pgNotes.get(id);
+    if (!pgRow) {
+      throw new Error(
+        `dashboard.operator_notes backfill incomplete: legacy D1 row id=${id} is missing in Postgres. Freeze legacy writes and run \`node scripts/pg.ts backfill-d1\`.`,
+      );
+    }
+    const d1Ms = Number(d1.created_at);
+    const pgMs = Math.round(pgRow.created_at.getTime());
+    if (
+      pgMs !== d1Ms ||
+      pgRow.target_type !== String(d1.target_type) ||
+      pgRow.target_id !== String(d1.target_id) ||
+      pgRow.author_user_id !== String(d1.author_user_id) ||
+      pgRow.author_name !== String(d1.author_name) ||
+      pgRow.body !== String(d1.body)
+    ) {
+      throw new Error(
+        `dashboard.operator_notes parity mismatch on id=${id}: legacy D1 row does not match Postgres row (possible un-frozen late D1 write / ID collision).`,
+      );
+    }
+  }
+
+  console.log(
+    `verified row-level parity: dashboard.audit_logs (${d1Audits.length}/${pgAudits.size}), dashboard.operator_notes (${d1Notes.length}/${pgNotes.size})`,
+  );
+
+  // Only record permanent cutover completion post-deploy (once legacy D1 Worker has been replaced and can no longer write).
+  if (recordMarker) {
     await pool.query(
       `INSERT INTO dashboard._migrations (name) VALUES ('__d1_backfill_verified') ON CONFLICT (name) DO NOTHING`,
     );

@@ -12,6 +12,7 @@ import { app } from "../../worker/index.ts";
 import { attachTestPool, type PgEnv } from "../../worker/lib/pg.ts";
 import { setFeatured } from "../../worker/lib/blog.ts";
 import { recordTakedown, reverseTakedownById } from "../../worker/lib/dmca.ts";
+import { claimLink } from "../../worker/lib/links.ts";
 import { reportInfected, setVisibility } from "../../worker/lib/registry.ts";
 import type { Env } from "../../worker/env.ts";
 
@@ -260,20 +261,45 @@ describe("registry atomic security regressions (PGlite)", () => {
     }
   });
 
-  it("backfills legacy D1 audit_logs and operator_notes preserving IDs, advances sequences, and gates cutover", async () => {
+  it("backfills legacy D1 audit_logs and operator_notes preserving IDs, detects late-write ID collisions, and gates cutover", async () => {
     const pg = await makePgTestDb();
     try {
       await pg.pool.query(
         "CREATE TABLE IF NOT EXISTS dashboard._migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
       );
       const now = Date.now();
-      const d1Counts: Record<string, { cnt: number; max_id: number }> = {
-        audit_logs: { cnt: 1, max_id: 42 },
-        operator_notes: { cnt: 1, max_id: 17 },
+      const legacyAudit = {
+        id: 42,
+        created_at: now,
+        actor_user_id: "u1",
+        actor_email: "admin@gizlet.io",
+        actor_type: "session",
+        actor_roles: '["admin","curator"]',
+        action: "gizlet.visibility",
+        target_type: "gizlet",
+        target_id: "github.com/acme/demo",
+        before_json: '{"visibility":"published"}',
+        after_json: '{"visibility":"listed"}',
+        reason: "approved",
+        ip: "203.0.113.10",
+        user_agent: "Mozilla/5.0",
+      };
+      const legacyNote = {
+        id: 17,
+        target_type: "gizlet",
+        target_id: "github.com/acme/demo",
+        author_user_id: "u1",
+        author_name: "Admin",
+        body: "Checked license",
+        created_at: now,
+      };
+      const d1RowsByTable: Record<string, Record<string, unknown>[]> = {
+        audit_logs: [legacyAudit],
+        operator_notes: [legacyNote],
       };
       const fakeD1 = async <T extends Record<string, unknown>>(sql: string): Promise<T[]> => {
         const tbl = sql.includes("operator_notes") ? "operator_notes" : "audit_logs";
-        return [d1Counts[tbl] as unknown as T];
+        return d1RowsByTable[tbl] as unknown as T[];
       };
 
       // Before backfill: verifyCutoverReady must block deployment
@@ -283,43 +309,12 @@ describe("registry atomic security regressions (PGlite)", () => {
       );
 
       // Backfill legacy rows with explicit IDs, JSON roles, and actual operator_notes columns
-      await backfillRows(
-        pg.pool,
-        [
-          {
-            id: 42,
-            created_at: now,
-            actor_user_id: "u1",
-            actor_email: "admin@gizlet.io",
-            actor_type: "session",
-            actor_roles: '["admin","curator"]',
-            action: "gizlet.visibility",
-            target_type: "gizlet",
-            target_id: "github.com/acme/demo",
-            before_json: '{"visibility":"published"}',
-            after_json: '{"visibility":"listed"}',
-            reason: "approved",
-            ip: "203.0.113.10",
-            user_agent: "Mozilla/5.0",
-          },
-        ],
-        [
-          {
-            id: 17,
-            target_type: "gizlet",
-            target_id: "github.com/acme/demo",
-            author_user_id: "u1",
-            author_name: "Admin",
-            body: "Checked license",
-            created_at: now,
-          },
-        ],
-      );
+      await backfillRows(pg.pool, [legacyAudit], [legacyNote]);
 
-      // After backfill: verifyCutoverReady must succeed and record marker
-      await verifyCutoverReady(pg.pool, fakeD1);
+      // After backfill: pre-deploy verifyCutoverReady passes without setting permanent marker
+      await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: false });
 
-      // Subsequent inserts must allocate ID > backfilled MAX(id) without colliding
+      // Subsequent Postgres inserts allocate ID > backfilled MAX(id) without colliding
       const nextAudit = (
         await pg.pool.query<{ id: number }>(
           `INSERT INTO dashboard.audit_logs (actor_type, actor_roles, action, target_type, target_id)
@@ -336,21 +331,58 @@ describe("registry atomic security regressions (PGlite)", () => {
       ).rows[0]!;
       assert.ok(Number(nextNote.id) > 17, `expected next note id > 17, got ${nextNote.id}`);
 
-      // Pre-cutover verifyCutoverReady (recordMarker=false) must STILL detect late legacy D1 writes
-      d1Counts.audit_logs = { cnt: 3, max_id: 99 };
+      // Simulate an un-frozen late D1 write colliding with Postgres's newly allocated ID:
+      // even though count and MAX(id) match, row-content parity MUST reject it!
+      d1RowsByTable.audit_logs = [
+        legacyAudit,
+        {
+          ...legacyAudit,
+          id: Number(nextAudit.id),
+          action: "gizlet.block",
+          created_at: now + 5000,
+        },
+      ];
       await assert.rejects(
-        () => verifyCutoverReady(pg.pool, fakeD1, { recordMarker: false }),
-        /backfill incomplete/,
+        () => verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true }),
+        /parity mismatch/,
       );
 
-      // Once final backfill catches up and cutover completes (recordMarker=true), marker is persisted
-      d1Counts.audit_logs = { cnt: 2, max_id: Number(nextAudit.id) };
-      d1Counts.operator_notes = { cnt: 2, max_id: Number(nextNote.id) };
+      // Once legacy D1 had no late un-migrated writes, post-deploy mark-cutover-complete records marker
+      d1RowsByTable.audit_logs = [legacyAudit];
       await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true });
 
       // Deleting a note post-cutover does not falsely fail verifyCutoverReady
       await pg.pool.query("DELETE FROM dashboard.operator_notes WHERE id = 17");
       await verifyCutoverReady(pg.pool, fakeD1);
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("serializes concurrent short-link replacements for the same gizlet", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date();
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, repository_id, app_id, name, kind, category, latest_tag, version, visibility, created_at, updated_at, checked_at)
+         VALUES ('github.com/acme/link-app', 'acme', 'link-app', 777, 'link-app', 'LinkApp', 'app', 'game', 'v1.0.0', '1.0.0', 'listed', $1, $1, $1)`,
+        [now],
+      );
+      const g = { repo: "github.com/acme/link-app", repository_id: 777 };
+      const [r1, r2] = await Promise.all([
+        claimLink(pg.env, g, "slug-one", null, true),
+        claimLink(pg.env, g, "slug-two", null, true),
+      ]);
+      assert.equal(r1.ok, true);
+      assert.equal(r2.ok, true);
+      const active = (
+        await pg.pool.query<{ id: string }>("SELECT id FROM links WHERE repo = $1 AND expires_at IS NULL", [g.repo])
+      ).rows;
+      const held = (
+        await pg.pool.query<{ id: string }>("SELECT id FROM links WHERE repo = $1 AND expires_at IS NOT NULL", [g.repo])
+      ).rows;
+      assert.equal(active.length, 1);
+      assert.equal(held.length, 1);
     } finally {
       await pg.close();
     }
