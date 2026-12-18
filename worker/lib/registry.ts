@@ -236,6 +236,8 @@ export async function reportInfected(
 ): Promise<{ matched: boolean; affected: { repo: string; tag: string; revision: number }[]; quarantinedCount: number }> {
   const nowDate = new Date();
   const { marked, failed } = await withTransaction(env, async (client) => {
+    // Share the global exclusive infection lock with gizlet's mirror/setStableTag transitions.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('infected:global', 0))");
     const m = await queryAll<{ repo: string; tag: string; revision: number }>(
       client,
       `UPDATE releases SET scan = 'infected', scan_report = $1::jsonb, status = 'failed', error = $2, updated_at = $3

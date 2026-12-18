@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { Pool } from "pg";
-import { backfillRows, getCutoverStatus, verifyCutoverReady } from "../../scripts/pg.ts";
+import { backfillRows, freezeLegacyD1, getCutoverStatus, verifyCutoverReady } from "../../scripts/pg.ts";
 import { servePGlite } from "../../scripts/pg-server.ts";
 import { writeAudit, listAuditLogs } from "../../worker/audit.ts";
 import { app } from "../../worker/index.ts";
@@ -297,8 +297,17 @@ describe("registry atomic security regressions (PGlite)", () => {
         audit_logs: [legacyAudit],
         operator_notes: [legacyNote],
       };
+      const installedTriggers = new Set<string>();
       const fakeD1 = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> => {
         if (sql.includes("SELECT 1 AS ok")) return [{ ok: 1 } as unknown as T];
+        const createMatch = /CREATE TRIGGER IF NOT EXISTS (\w+)/.exec(sql);
+        if (createMatch) {
+          installedTriggers.add(createMatch[1]!);
+          return [];
+        }
+        if (sql.includes("FROM sqlite_master")) {
+          return [...installedTriggers].map((name) => ({ name }) as unknown as T);
+        }
         const tbl = sql.includes("operator_notes") ? "operator_notes" : "audit_logs";
         const afterId = Number(params[0] ?? 0);
         const limit = Number(params[1] ?? 500);
@@ -355,8 +364,15 @@ describe("registry atomic security regressions (PGlite)", () => {
         /parity mismatch/,
       );
 
-      // Once legacy D1 had no late un-migrated writes, frozen mark-cutover-complete records marker
+      // Even with matching rows, mark-cutover-complete MUST refuse if legacy D1 is not engine-frozen
       d1RowsByTable.audit_logs = [legacyAudit];
+      await assert.rejects(
+        () => verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true }),
+        /NOT frozen/,
+      );
+
+      // Once engine-level freeze triggers are installed, mark-cutover-complete succeeds and records marker
+      assert.equal(await freezeLegacyD1(fakeD1), true);
       await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true });
       assert.equal(await getCutoverStatus(pg.pool, fakeD1), "done");
 

@@ -194,10 +194,12 @@ jobs:
           }
           EOF
             pnpm exec wrangler deploy --config "$maint/wrangler.json"
-            # Allow in-flight legacy D1 Worker isolates to finish before taking the final snapshot.
-            sleep 15
+            # Enforce an engine-level write freeze inside legacy D1 (BEFORE INSERT/UPDATE/DELETE
+            # RAISE(ABORT) triggers on audit_logs and operator_notes) so even long-running in-flight
+            # legacy Worker isolates cannot write a single row after this point.
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts freeze-legacy-d1
             node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts backfill-d1
-            # Verify full-column row parity & IDENTITY sequences while still frozen on the 503 stub.
+            # Verify D1 freeze triggers, full-column row parity & IDENTITY sequences while still on the 503 stub.
             node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts mark-cutover-complete
           else
             node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts verify-cutover

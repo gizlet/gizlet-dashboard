@@ -2,9 +2,11 @@
 //
 //   node scripts/pg.ts migrate               # apply pending migrations/pg/*.sql to $DASHBOARD_DATABASE_URL (or $DATABASE_URL)
 //   node scripts/pg.ts cutover-status        # print 'done' or 'pending' for the one-time legacy D1 -> dashboard cutover
+//   node scripts/pg.ts freeze-legacy-d1      # install BEFORE INSERT/UPDATE/DELETE ABORT triggers on legacy D1 (engine-level freeze)
+//   node scripts/pg.ts unfreeze-legacy-d1    # remove freeze triggers from legacy D1 (rollback helper only)
 //   node scripts/pg.ts backfill-d1           # idempotently backfill audit_logs & operator_notes from frozen legacy D1 preserving IDs
 //   node scripts/pg.ts verify-cutover        # verify dashboard tables, identity sequences, and legacy D1 row-level parity
-//   node scripts/pg.ts mark-cutover-complete # verify parity while writes are frozen and record __d1_backfill_verified
+//   node scripts/pg.ts mark-cutover-complete # verify D1 is frozen + full parity and record __d1_backfill_verified
 //   node scripts/pg.ts verify-local          # verify migrations/pg/*.sql on ephemeral PGlite (CI check)
 //   node scripts/pg.ts init-local         # load tests/fixtures/pg-schema.sql into local PGlite
 //   node scripts/pg.ts serve <port> [dir] # PGlite over TCP with pg_trgm enabled
@@ -221,6 +223,54 @@ async function backfillFromLegacyD1(pool: pg.Pool): Promise<void> {
   console.log(`backfilled legacy D1 -> dashboard schema (audit_logs=${audits.length}, operator_notes=${notes.length})`);
 }
 
+const LEGACY_FREEZE_TRIGGERS = [
+  { name: "_cutover_freeze_audit_logs_ins", table: "audit_logs", op: "INSERT" },
+  { name: "_cutover_freeze_audit_logs_upd", table: "audit_logs", op: "UPDATE" },
+  { name: "_cutover_freeze_audit_logs_del", table: "audit_logs", op: "DELETE" },
+  { name: "_cutover_freeze_operator_notes_ins", table: "operator_notes", op: "INSERT" },
+  { name: "_cutover_freeze_operator_notes_upd", table: "operator_notes", op: "UPDATE" },
+  { name: "_cutover_freeze_operator_notes_del", table: "operator_notes", op: "DELETE" },
+] as const;
+
+export async function freezeLegacyD1(queryD1: typeof queryLegacyD1 = queryLegacyD1): Promise<boolean> {
+  const probe = await queryD1<{ ok: number }>("SELECT 1 AS ok");
+  if (probe === null) {
+    console.log("legacy gizlet-dashboard D1 not found (retired); nothing to freeze");
+    return false;
+  }
+  for (const t of LEGACY_FREEZE_TRIGGERS) {
+    await queryD1(
+      `CREATE TRIGGER IF NOT EXISTS ${t.name} BEFORE ${t.op} ON ${t.table} BEGIN SELECT RAISE(ABORT, 'legacy D1 frozen for Postgres cutover'); END`,
+    );
+  }
+  await assertLegacyD1Frozen(queryD1);
+  console.log(`installed and verified ${LEGACY_FREEZE_TRIGGERS.length} engine-level freeze triggers on legacy D1`);
+  return true;
+}
+
+export async function unfreezeLegacyD1(queryD1: typeof queryLegacyD1 = queryLegacyD1): Promise<void> {
+  const probe = await queryD1<{ ok: number }>("SELECT 1 AS ok");
+  if (probe === null) return;
+  for (const t of LEGACY_FREEZE_TRIGGERS) {
+    await queryD1(`DROP TRIGGER IF EXISTS ${t.name}`);
+  }
+  console.log("removed freeze triggers from legacy D1");
+}
+
+async function assertLegacyD1Frozen(queryD1: typeof queryLegacyD1): Promise<void> {
+  const rows = await queryD1<{ name: string }>(
+    `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '_cutover_freeze_%'`,
+  );
+  if (rows === null) return; // Legacy D1 retired
+  const present = new Set(rows.map((r) => r.name));
+  const missing = LEGACY_FREEZE_TRIGGERS.map((t) => t.name).filter((n) => !present.has(n));
+  if (missing.length > 0) {
+    throw new Error(
+      `Legacy D1 is NOT frozen (missing triggers: ${missing.join(", ")}). Run \`node scripts/pg.ts freeze-legacy-d1\` before backfilling or marking cutover complete.`,
+    );
+  }
+}
+
 export async function getCutoverStatus(pool: pg.Pool, queryD1: typeof queryLegacyD1 = queryLegacyD1): Promise<"done" | "pending"> {
   const marker = await pool.query<{ name: string }>(
     `SELECT name FROM dashboard._migrations WHERE name = '__d1_backfill_verified'`,
@@ -383,8 +433,11 @@ export async function verifyCutoverReady(
     `verified row-level parity: dashboard.audit_logs (${d1Audits.length}/${pgAudits.size}), dashboard.operator_notes (${d1Notes.length}/${pgNotes.size})`,
   );
 
-  // Only record permanent cutover completion post-deploy (once legacy D1 Worker has been replaced and can no longer write).
+  // Only record permanent cutover completion after confirming legacy D1 is engine-frozen
+  // (all 6 BEFORE INSERT/UPDATE/DELETE RAISE(ABORT) triggers present) so even long-running
+  // in-flight legacy Worker isolates cannot append late rows to D1 afterward.
   if (recordMarker) {
+    await assertLegacyD1Frozen(queryD1);
     await pool.query(
       `INSERT INTO dashboard._migrations (name) VALUES ('__d1_backfill_verified') ON CONFLICT (name) DO NOTHING`,
     );
@@ -503,6 +556,10 @@ if (command === "migrate") {
   } finally {
     await pool.end();
   }
+} else if (command === "freeze-legacy-d1") {
+  await freezeLegacyD1();
+} else if (command === "unfreeze-legacy-d1") {
+  await unfreezeLegacyD1();
 } else if (command === "backfill-d1") {
   const url = process.env.DASHBOARD_DATABASE_URL || process.env.DATABASE_URL;
   if (!url) throw new Error("DASHBOARD_DATABASE_URL (or DATABASE_URL) is not set");
@@ -547,7 +604,7 @@ if (command === "migrate") {
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 } else {
-  console.error("usage: node scripts/pg.ts migrate | cutover-status | backfill-d1 | verify-cutover | mark-cutover-complete | verify-local | init-local | serve <port> [dir]");
+  console.error("usage: node scripts/pg.ts migrate | cutover-status | freeze-legacy-d1 | unfreeze-legacy-d1 | backfill-d1 | verify-cutover | mark-cutover-complete | verify-local | init-local | serve <port> [dir]");
   process.exit(2);
 }
 }
