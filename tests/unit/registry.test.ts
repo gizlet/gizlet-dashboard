@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { Pool } from "pg";
-import { backfillRows, freezeLegacyD1, getCutoverStatus, verifyCutoverReady } from "../../scripts/pg.ts";
 import { servePGlite } from "../../scripts/pg-server.ts";
 import { writeAudit, listAuditLogs } from "../../worker/audit.ts";
 import { app } from "../../worker/index.ts";
@@ -256,129 +255,6 @@ describe("registry atomic security regressions (PGlite)", () => {
         JSON.stringify(finalIds) === JSON.stringify(listA) || JSON.stringify(finalIds) === JSON.stringify(listB),
         `expected exact atomic replacement (either ${listA} or ${listB}), got ${finalIds}`,
       );
-    } finally {
-      await pg.close();
-    }
-  });
-
-  it("backfills legacy D1 audit_logs and operator_notes preserving IDs, detects late-write ID collisions, and gates cutover", async () => {
-    const pg = await makePgTestDb();
-    try {
-      await pg.pool.query(
-        "CREATE TABLE IF NOT EXISTS dashboard._migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
-      );
-      const now = Date.now();
-      const legacyAudit = {
-        id: 42,
-        created_at: now,
-        actor_user_id: "u1",
-        actor_email: "admin@gizlet.io",
-        actor_type: "session",
-        actor_roles: '["admin","curator"]',
-        action: "gizlet.visibility",
-        target_type: "gizlet",
-        target_id: "github.com/acme/demo",
-        before_json: '{"visibility":"published"}',
-        after_json: '{"visibility":"listed"}',
-        reason: "approved",
-        ip: "203.0.113.10",
-        user_agent: "Mozilla/5.0",
-      };
-      const legacyNote = {
-        id: 17,
-        target_type: "gizlet",
-        target_id: "github.com/acme/demo",
-        author_user_id: "u1",
-        author_name: "Admin",
-        body: "Checked license",
-        created_at: now,
-      };
-      const d1RowsByTable: Record<string, Record<string, unknown>[]> = {
-        audit_logs: [legacyAudit],
-        operator_notes: [legacyNote],
-      };
-      const installedTriggers = new Set<string>();
-      const fakeD1 = async <T extends Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> => {
-        if (sql.includes("SELECT 1 AS ok")) return [{ ok: 1 } as unknown as T];
-        const createMatch = /CREATE TRIGGER IF NOT EXISTS (\w+)/.exec(sql);
-        if (createMatch) {
-          installedTriggers.add(createMatch[1]!);
-          return [];
-        }
-        if (sql.includes("FROM sqlite_master")) {
-          return [...installedTriggers].map((name) => ({ name }) as unknown as T);
-        }
-        const tbl = sql.includes("operator_notes") ? "operator_notes" : "audit_logs";
-        const afterId = Number(params[0] ?? 0);
-        const limit = Number(params[1] ?? 500);
-        return d1RowsByTable[tbl]!
-          .filter((r) => Number(r.id) > afterId)
-          .sort((a, b) => Number(a.id) - Number(b.id))
-          .slice(0, limit) as unknown as T[];
-      };
-
-      assert.equal(await getCutoverStatus(pg.pool, fakeD1), "pending");
-
-      // Before backfill: verifyCutoverReady must block deployment
-      await assert.rejects(
-        () => verifyCutoverReady(pg.pool, fakeD1),
-        /backfill incomplete/,
-      );
-
-      // Backfill legacy rows with explicit IDs, JSON roles, and actual operator_notes columns
-      await backfillRows(pg.pool, [legacyAudit], [legacyNote]);
-
-      // After backfill: pre-deploy verifyCutoverReady passes without setting permanent marker
-      await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: false });
-
-      // Subsequent Postgres inserts allocate ID > backfilled MAX(id) without colliding
-      const nextAudit = (
-        await pg.pool.query<{ id: number }>(
-          `INSERT INTO dashboard.audit_logs (actor_type, actor_roles, action, target_type, target_id)
-           VALUES ('admin_token', '["admin"]'::jsonb, 'note.create', 'gizlet', 'github.com/acme/demo') RETURNING id`,
-        )
-      ).rows[0]!;
-      assert.ok(Number(nextAudit.id) > 42, `expected next audit id > 42, got ${nextAudit.id}`);
-
-      const nextNote = (
-        await pg.pool.query<{ id: number }>(
-          `INSERT INTO dashboard.operator_notes (target_type, target_id, author_user_id, author_name, body)
-           VALUES ('gizlet', 'github.com/acme/demo', 'u1', 'Admin', 'Follow-up') RETURNING id`,
-        )
-      ).rows[0]!;
-      assert.ok(Number(nextNote.id) > 17, `expected next note id > 17, got ${nextNote.id}`);
-
-      // Simulate an un-frozen late D1 write colliding with Postgres's newly allocated ID:
-      // even though count and MAX(id) match, row-content parity MUST reject it!
-      d1RowsByTable.audit_logs = [
-        legacyAudit,
-        {
-          ...legacyAudit,
-          id: Number(nextAudit.id),
-          action: "gizlet.block",
-          created_at: now + 5000,
-        },
-      ];
-      await assert.rejects(
-        () => verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true }),
-        /parity mismatch/,
-      );
-
-      // Even with matching rows, mark-cutover-complete MUST refuse if legacy D1 is not engine-frozen
-      d1RowsByTable.audit_logs = [legacyAudit];
-      await assert.rejects(
-        () => verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true }),
-        /NOT frozen/,
-      );
-
-      // Once engine-level freeze triggers are installed, mark-cutover-complete succeeds and records marker
-      assert.equal(await freezeLegacyD1(fakeD1), true);
-      await verifyCutoverReady(pg.pool, fakeD1, { recordMarker: true });
-      assert.equal(await getCutoverStatus(pg.pool, fakeD1), "done");
-
-      // Deleting a note post-cutover does not falsely fail verifyCutoverReady
-      await pg.pool.query("DELETE FROM dashboard.operator_notes WHERE id = 17");
-      await verifyCutoverReady(pg.pool, fakeD1);
     } finally {
       await pg.close();
     }

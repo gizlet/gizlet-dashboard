@@ -44,6 +44,6 @@ export interface Env {
   CF_ANALYTICS_API?: string;
   /** "1" enables local dev/test bootstrap helpers; production always "0". */
   DEV_HOST_OVERRIDE?: string;
-  /** "1" rejects non-GET/HEAD requests to /api/* with 503 during cutover maintenance. */
+  /** "1" rejects non-GET/HEAD requests to /api/* with 503 during maintenance. */
   READ_ONLY_MAINTENANCE?: string;
 }
