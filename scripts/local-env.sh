@@ -67,10 +67,6 @@ start_local_services() {
 
 init_local_d1() {
   local persist=$1
-  pnpm exec wrangler d1 migrations apply gizlet-dashboard --local --persist-to "$persist" </dev/null >"$STATE/migrate-dash.log" 2>&1 \
-    || { cat "$STATE/migrate-dash.log"; return 1; }
-  pnpm exec wrangler d1 execute gizlet --local --persist-to "$persist" --file tests/fixtures/gizlet-d1-schema.sql </dev/null >"$STATE/migrate-gizlet.log" 2>&1 \
-    || { cat "$STATE/migrate-gizlet.log"; return 1; }
   pnpm exec wrangler d1 execute gizlet-status --local --persist-to "$persist" --file tests/fixtures/status-d1-schema.sql </dev/null >"$STATE/migrate-status.log" 2>&1 \
     || { cat "$STATE/migrate-status.log"; return 1; }
 }

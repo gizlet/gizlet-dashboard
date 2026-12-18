@@ -1,4 +1,5 @@
 import type { Env } from "../env.ts";
+import { fromMs, pgWrite, queryOne, toMs, toMsOrNull, withTransaction, type PgEnv, type PgExecutor } from "./pg.ts";
 import { isHostedKey } from "./repo.ts";
 
 export const LINK_MIN = 3;
@@ -29,6 +30,16 @@ export function linkProblem(id: string, minLength = LINK_MIN): LinkProblem | nul
   return null;
 }
 
+export interface RawLinkRow {
+  id: string;
+  gizlet: string;
+  repo: string;
+  repository_id: number | null;
+  user_id: string | null;
+  expires_at: Date | string | number | null;
+  created_at: Date | string | number;
+}
+
 export interface LinkRow {
   id: string;
   gizlet: string;
@@ -39,64 +50,89 @@ export interface LinkRow {
   created_at: number;
 }
 
+export function normalizeLinkRow(row: RawLinkRow): LinkRow {
+  return {
+    ...row,
+    expires_at: toMsOrNull(row.expires_at),
+    created_at: toMs(row.created_at),
+  };
+}
+
 type GizletIdentity = { repo: string; repository_id: number | null };
 
 export const gizletKey = (g: GizletIdentity) => (g.repository_id != null ? `id:${g.repository_id}` : `repo:${g.repo}`);
-const keysOf = (g: GizletIdentity) => JSON.stringify(g.repository_id != null ? [`id:${g.repository_id}`, `repo:${g.repo}`] : [`repo:${g.repo}`]);
+const keysOf = (g: GizletIdentity): string[] => (g.repository_id != null ? [`id:${g.repository_id}`, `repo:${g.repo}`] : [`repo:${g.repo}`]);
 
-export function bindLinks(env: Pick<Env, "DB">, repo: string, id: number): D1PreparedStatement[] {
+export async function bindLinks(exec: PgExecutor, repo: string, id: number): Promise<void> {
   const [byId, byPath] = [`id:${id}`, `repo:${repo}`];
-  return [
-    env.DB.prepare(
-      "UPDATE links SET expires_at = ?1 WHERE gizlet = ?2 AND expires_at IS NULL AND EXISTS (SELECT 1 FROM links o WHERE o.gizlet = ?3 AND o.expires_at IS NULL)",
-    ).bind(Date.now() + LINK_HOLD_MS, byPath, byId),
-    env.DB.prepare("UPDATE links SET gizlet = ?, repository_id = ? WHERE gizlet = ?").bind(byId, id, byPath),
-  ];
+  const holdUntil = fromMs(Date.now() + LINK_HOLD_MS);
+  await exec.query(
+    `UPDATE links SET expires_at = $1
+      WHERE gizlet = $2 AND expires_at IS NULL
+        AND EXISTS (SELECT 1 FROM links o WHERE o.gizlet = $3 AND o.expires_at IS NULL)`,
+    [holdUntil, byPath, byId],
+  );
+  await exec.query("UPDATE links SET gizlet = $1, repository_id = $2 WHERE gizlet = $3", [byId, id, byPath]);
 }
 
-export async function adoptRepositoryId<T extends GizletIdentity>(env: Pick<Env, "DB">, g: T, id: number): Promise<T> {
+export async function adoptRepositoryId<T extends GizletIdentity>(env: PgEnv, g: T, id: number): Promise<T> {
   if (g.repository_id != null) return g;
-  await env.DB.batch([
-    env.DB.prepare("UPDATE gizlets SET repository_id = ? WHERE repo = ? AND repository_id IS NULL").bind(id, g.repo),
-    ...bindLinks(env, g.repo, id),
-  ]);
+  await withTransaction(env, async (client) => {
+    await client.query("UPDATE gizlets SET repository_id = $1 WHERE repo = $2 AND repository_id IS NULL", [id, g.repo]);
+    await bindLinks(client, g.repo, id);
+  });
   return { ...g, repository_id: id };
 }
 
 export async function claimLink(
-  env: Pick<Env, "DB">,
+  env: PgEnv,
   g: GizletIdentity,
   id: string,
   userId: string | null,
   force = true,
 ): Promise<{ ok: true; id: string } | { ok: false; code: "taken" | "not_found" }> {
   const now = Date.now();
+  const nowDate = fromMs(now);
+  const holdUntil = fromMs(now + LINK_HOLD_MS);
   const keys = keysOf(g);
   const existsClause = isHostedKey(g.repo)
-    ? "EXISTS (SELECT 1 FROM hosted_gizlets WHERE repo = ? AND deleted_at IS NULL)"
-    : "EXISTS (SELECT 1 FROM gizlets WHERE repo = ?)";
+    ? "EXISTS (SELECT 1 FROM hosted_gizlets WHERE repo = $1 AND deleted_at IS NULL)"
+    : "EXISTS (SELECT 1 FROM gizlets WHERE repo = $1)";
   const existsInBatch = isHostedKey(g.repo)
-    ? "EXISTS (SELECT 1 FROM hosted_gizlets WHERE repo = ?6 AND deleted_at IS NULL)"
-    : "EXISTS (SELECT 1 FROM gizlets WHERE repo = ?6)";
+    ? "EXISTS (SELECT 1 FROM hosted_gizlets WHERE repo = $6 AND deleted_at IS NULL)"
+    : "EXISTS (SELECT 1 FROM gizlets WHERE repo = $6)";
   const existsInInsert = isHostedKey(g.repo)
-    ? "EXISTS (SELECT 1 FROM hosted_gizlets WHERE repo = ?3 AND deleted_at IS NULL)"
-    : "EXISTS (SELECT 1 FROM gizlets WHERE repo = ?3)";
-  const [, claimed] = await env.DB.batch([
-    env.DB.prepare(
-      `UPDATE links SET expires_at = ?1 WHERE expires_at IS NULL AND gizlet IN (SELECT value FROM json_each(?2)) AND id != ?3
-         AND ${existsInBatch}
-         AND (?4 OR NOT EXISTS (SELECT 1 FROM links o WHERE o.id = ?3 AND o.gizlet NOT IN (SELECT value FROM json_each(?2)) AND (o.expires_at IS NULL OR o.expires_at > ?5)))`,
-    ).bind(now + LINK_HOLD_MS, keys, id, force ? 1 : 0, now, g.repo),
-    env.DB.prepare(
+    ? "EXISTS (SELECT 1 FROM hosted_gizlets WHERE repo = $3 AND deleted_at IS NULL)"
+    : "EXISTS (SELECT 1 FROM gizlets WHERE repo = $3)";
+
+  const claimedChanges = await withTransaction(env, async (client) => {
+    // Serialize all short-link mutations on a single global advisory lock so concurrent forced
+    // link swaps (e.g. x->B and y->A) can never deadlock or race on the active-link unique index.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('links:claim', 0))");
+    await client.query(
+      `UPDATE links SET expires_at = $1
+        WHERE expires_at IS NULL AND gizlet = ANY($2::text[]) AND id <> $3
+          AND ${existsInBatch}
+          AND ($4::boolean OR NOT EXISTS (
+            SELECT 1 FROM links o
+             WHERE o.id = $3 AND NOT (o.gizlet = ANY($2::text[]))
+               AND (o.expires_at IS NULL OR o.expires_at > $5)
+          ))`,
+      [holdUntil, keys, id, force, nowDate, g.repo],
+    );
+    const res = await client.query(
       `INSERT INTO links (id, gizlet, repo, repository_id, user_id, expires_at, created_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, NULL, ?6 WHERE ${existsInInsert}
+       SELECT $1, $2, $3, $4, $5, NULL, $6 WHERE ${existsInInsert}
        ON CONFLICT (id) DO UPDATE SET gizlet = excluded.gizlet, repo = excluded.repo, repository_id = excluded.repository_id, user_id = excluded.user_id,
          expires_at = NULL, created_at = excluded.created_at
-       WHERE ?7 OR links.gizlet IN (SELECT value FROM json_each(?8)) OR (links.expires_at IS NOT NULL AND links.expires_at <= ?6)`,
-    ).bind(id, gizletKey(g), g.repo, g.repository_id ?? null, userId, now, force ? 1 : 0, keys),
-  ]);
-  if (claimed!.meta.changes > 0) return { ok: true, id };
-  const exists = await env.DB.prepare(`SELECT 1 WHERE ${existsClause}`).bind(g.repo).first();
+       WHERE $7::boolean OR links.gizlet = ANY($8::text[]) OR (links.expires_at IS NOT NULL AND links.expires_at <= $6)`,
+      [id, gizletKey(g), g.repo, g.repository_id ?? null, userId, nowDate, force, keys],
+    );
+    return res.rowCount ?? 0;
+  });
+
+  if (claimedChanges > 0) return { ok: true, id };
+  const exists = await queryOne(pgWrite(env), `SELECT 1 WHERE ${existsClause}`, [g.repo]);
   return { ok: false, code: exists ? "taken" : "not_found" };
 }
 

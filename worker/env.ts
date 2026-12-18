@@ -9,13 +9,9 @@ export interface Waiter {
 }
 
 export interface Env {
-  /** Shared gizlet business D1 (R/W, migrations owned by gizlet/gizlet). */
-  DB: D1Database;
-  /** Dedicated dashboard audit & notes D1 (migrations/d1 owned by this repo). */
-  DASHBOARD_DB: D1Database;
   /** Shared status probes D1 (read-only). */
   STATUS_DB: D1Database;
-  /** Shared Neon Postgres via Hyperdrive (users, sessions, staffRole, personal_api_key, cloud_*). */
+  /** Shared Neon Postgres via Hyperdrive (public business & auth tables + isolated dashboard schema). */
   HYPERDRIVE: Hyperdrive;
   /** Shared R2 gizlet-assets (blog images, release manifests, blocked/deleted cleanup). */
   BUCKET: R2Bucket;
@@ -48,4 +44,6 @@ export interface Env {
   CF_ANALYTICS_API?: string;
   /** "1" enables local dev/test bootstrap helpers; production always "0". */
   DEV_HOST_OVERRIDE?: string;
+  /** "1" rejects non-GET/HEAD requests to /api/* with 503 during cutover maintenance. */
+  READ_ONLY_MAINTENANCE?: string;
 }

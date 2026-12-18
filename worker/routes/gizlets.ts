@@ -2,7 +2,15 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { ownerKeyForGizlet, parseTakedownOptions, recordTakedown, type TakedownRow, type StrikeRow } from "../lib/dmca.ts";
+import {
+  normalizeStrike,
+  normalizeTakedown,
+  ownerKeyForGizlet,
+  parseTakedownOptions,
+  recordTakedown,
+  type TakedownKind,
+} from "../lib/dmca.ts";
+import { queryAll, queryOne, sqlBinder } from "../lib/pg.ts";
 import { hostedRef, isHostedKey, repoRef } from "../lib/repo.ts";
 import {
   deleteGizlet,
@@ -25,7 +33,9 @@ function parseKey(host: string, owner: string, repo: string) {
   return host === "gizlet.io" ? hostedRef(owner, repo) : repoRef(owner, repo);
 }
 
-function actorForFame(actor: { user: { id: string; name: string; image: string | null; githubLogin: string | null; handle: string | null } | null }) {
+function actorForFame(actor: {
+  user: { id: string; name: string; image: string | null; githubLogin: string | null; handle: string | null } | null;
+}) {
   if (!actor.user) return null;
   return {
     id: actor.user.id,
@@ -36,7 +46,7 @@ function actorForFame(actor: { user: { id: string; name: string; image: string |
   };
 }
 
-function gizletSummary(env: Env, g: GizletRow & { release_warnings?: string | null }) {
+function gizletSummary(env: Env, g: GizletRow & { release_warnings?: unknown }) {
   const marks = parseJson<string[]>(g.marks, []);
   return {
     repo: g.repo,
@@ -54,11 +64,11 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: string | nu
     latest_tag: g.latest_tag,
     stable_tag: g.stable_tag,
     icon_url: !isBlocked(g.visibility) && g.icon && g.latest_tag ? dlUrl(env, g.repo, g.latest_tag, g.icon) : null,
-    private: g.private === 1,
+    private: Boolean(g.private),
     visibility: g.visibility,
-    locked: g.visibility_locked === 1,
+    locked: Boolean(g.visibility_locked),
     reason: g.visibility_reason,
-    publish: g.publish !== 0,
+    publish: Boolean(g.publish),
     marks,
     scanned: marks.includes("scanned"),
     score: g.score,
@@ -75,7 +85,7 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: string | nu
 }
 
 gizletRoutes.get("/api/v1/gizlets", (c) =>
-  withStaff(c, { role: "curator" }, async (actor) => {
+  withStaff(c, { role: "curator" }, async (actor, pool) => {
     const q = (c.req.query("q") ?? "").trim().slice(0, 100);
     const visibility = c.req.query("visibility");
     const kind = c.req.query("kind");
@@ -92,16 +102,12 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     }
 
     const where: string[] = [];
-    const binds: unknown[] = [];
-    const bind = (v: unknown) => {
-      binds.push(v);
-      return `?${binds.length}`;
-    };
+    const { params, bind } = sqlBinder();
 
     if (q) {
       const p = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
       where.push(
-        `(lower(g.repo) LIKE ${p} ESCAPE '\\' OR lower(g.name) LIKE ${p} ESCAPE '\\' OR lower(g.owner) LIKE ${p} ESCAPE '\\' OR lower(g.app_id) LIKE ${p} ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(g.names) AND json_type(g.names) = 'object' THEN g.names ELSE '{}' END) WHERE json_each.type = 'text' AND lower(json_each.value) LIKE ${p} ESCAPE '\\'))`,
+        `(lower(g.repo) LIKE ${p} ESCAPE '\\' OR lower(g.name) LIKE ${p} ESCAPE '\\' OR lower(g.owner) LIKE ${p} ESCAPE '\\' OR lower(g.app_id) LIKE ${p} ESCAPE '\\' OR EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(g.names) = 'object' THEN g.names ELSE '{}'::jsonb END) AS n(k, v) WHERE jsonb_typeof(n.v) = 'string' AND lower(n.v #>> '{}') LIKE ${p} ESCAPE '\\'))`,
       );
     }
     if (visibility) where.push(`g.visibility = ${bind(visibility)}`);
@@ -112,10 +118,10 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     }
     if (source === "hosted") where.push(`g.repo LIKE 'gizlet.io/%'`);
     else if (source === "github") where.push(`g.repo LIKE 'github.com/%'`);
-    if (publish === "0") where.push(`g.publish = 0`);
-    else if (publish === "1") where.push(`g.publish = 1`);
-    if (warnings === "1") where.push(`coalesce(r.warnings, '[]') != '[]'`);
-    else if (warnings === "0") where.push(`coalesce(r.warnings, '[]') = '[]'`);
+    if (publish === "0") where.push(`NOT g.publish`);
+    else if (publish === "1") where.push(`g.publish`);
+    if (warnings === "1") where.push(`coalesce(r.warnings, '[]'::jsonb) <> '[]'::jsonb`);
+    else if (warnings === "0") where.push(`coalesce(r.warnings, '[]'::jsonb) = '[]'::jsonb`);
 
     const orderMap: Record<string, string> = {
       updated: "g.updated_at DESC, g.repo ASC",
@@ -127,16 +133,16 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     const orderBy = orderMap[sort] ?? orderMap.updated;
     const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
 
-    const { results } = await c.env.DB.prepare(
+    const results = await queryAll<GizletRow & { release_warnings: unknown }>(
+      pool,
       `SELECT g.*, r.warnings AS release_warnings
          FROM gizlets g
          LEFT JOIN releases r ON r.repo = g.repo AND r.tag = g.latest_tag
         ${filter}
         ORDER BY ${orderBy}
         LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
-    )
-      .bind(...binds)
-      .all<GizletRow & { release_warnings: string | null }>();
+      params,
+    );
 
     const more = results.length > limit;
     return c.json(
@@ -152,32 +158,59 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
 );
 
 gizletRoutes.get(`/api/v1/gizlets/${KEY}`, (c) =>
-  withStaff(c, { role: "curator" }, async () => {
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
     const r = parseKey(c.req.param("host"), c.req.param("owner"), c.req.param("repo"));
     if (!r) return apiError(c, 404, "not_found", "invalid repository key");
-    const g = await c.env.DB.prepare("SELECT * FROM gizlets WHERE repo = ?").bind(r.key).first<GizletRow>();
+    const g = await queryOne<GizletRow>(pool, "SELECT * FROM gizlets WHERE repo = $1", [r.key]);
     if (!g) return apiError(c, 404, "not_found", "gizlet is not indexed");
 
-    const ownerKey = await ownerKeyForGizlet(c.env, g);
-    const [releasesRes, packagesRes, takedownsRes, strikeRow, notesRes] = await Promise.all([
-      c.env.DB.prepare("SELECT * FROM releases WHERE repo = ? ORDER BY published_at DESC LIMIT 30").bind(r.key).all<ReleaseRow>(),
-      c.env.DB.prepare("SELECT * FROM packages WHERE repo = ? ORDER BY tag DESC, tier, target").bind(r.key).all<PackageRow>(),
-      c.env.DB.prepare("SELECT * FROM takedowns WHERE repo = ? ORDER BY created_at DESC LIMIT 20").bind(r.key).all<TakedownRow>(),
-      c.env.DB.prepare("SELECT * FROM infringer_strikes WHERE owner_key = ?").bind(ownerKey).first<StrikeRow>(),
-      c.env.DASHBOARD_DB.prepare(
-        "SELECT id, target_type, target_id, author_user_id, author_name, body, created_at FROM operator_notes WHERE target_type = 'gizlet' AND target_id = ? ORDER BY created_at DESC LIMIT 50",
-      )
-        .bind(r.key)
-        .all<{ id: number; target_type: string; target_id: string; author_user_id: string; author_name: string; body: string; created_at: number }>(),
+    const ownerKey = await ownerKeyForGizlet(c.env, g, pool);
+    const [releases, packages, rawTakedowns, rawStrike, notes] = await Promise.all([
+      queryAll<ReleaseRow>(pool, "SELECT * FROM releases WHERE repo = $1 ORDER BY published_at DESC LIMIT 30", [r.key]),
+      queryAll<PackageRow>(pool, "SELECT * FROM packages WHERE repo = $1 ORDER BY tag DESC, tier, target", [r.key]),
+      queryAll<{
+        id: number;
+        repo: string;
+        owner_key: string;
+        kind: TakedownKind;
+        visibility: string;
+        claimant: string | null;
+        reference: string | null;
+        reason: string | null;
+        actor: string | null;
+        created_at: Date | string;
+        reversed_at: Date | string | null;
+        reversed_reason: string | null;
+      }>(pool, "SELECT * FROM takedowns WHERE repo = $1 ORDER BY created_at DESC LIMIT 20", [r.key]),
+      queryOne<{
+        owner_key: string;
+        strike_count: number;
+        last_takedown_at: Date | string;
+        blocked_at: Date | string | null;
+      }>(pool, "SELECT * FROM infringer_strikes WHERE owner_key = $1", [ownerKey]),
+      queryAll<{
+        id: number;
+        target_type: string;
+        target_id: string;
+        author_user_id: string;
+        author_name: string;
+        body: string;
+        created_at: Date | string;
+      }>(
+        pool,
+        "SELECT id, target_type, target_id, author_user_id, author_name, body, created_at FROM dashboard.operator_notes WHERE target_type = 'gizlet' AND target_id = $1 ORDER BY created_at DESC LIMIT 50",
+        [r.key],
+      ),
     ]);
 
-    const latestRel = releasesRes.results.find((rel) => rel.tag === g.latest_tag);
+    const latestRel = releases.find((rel) => rel.tag === g.latest_tag);
+    const strikeRow = rawStrike ? normalizeStrike(rawStrike) : null;
     return c.json(
       {
         gizlet: gizletSummary(c.env, { ...g, release_warnings: latestRel?.warnings ?? null }),
         owner_key: ownerKey,
         strikes: strikeRow ?? { owner_key: ownerKey, strike_count: 0, last_takedown_at: null, blocked_at: null },
-        releases: releasesRes.results.map((rel) => ({
+        releases: releases.map((rel) => ({
           repo: rel.repo,
           tag: rel.tag,
           version: rel.version,
@@ -186,20 +219,23 @@ gizletRoutes.get(`/api/v1/gizlets/${KEY}`, (c) =>
           revision: rel.revision,
           error: rel.error,
           warnings: parseJson<string[]>(rel.warnings, []),
-          mirrored: rel.mirrored === 1,
+          mirrored: Boolean(rel.mirrored),
           scan: rel.scan ? { result: rel.scan, ...parseJson<Record<string, unknown>>(rel.scan_report, {}) } : null,
           published_at: new Date(rel.published_at).toISOString(),
           updated_at: new Date(rel.updated_at).toISOString(),
-          packages: packagesRes.results
+          packages: packages
             .filter((p) => p.tag === rel.tag && p.revision === rel.revision)
             .map((p) => ({ file: p.file, target: p.target, tier: p.tier, size: p.size, sha256: p.sha256 })),
         })),
-        takedowns: takedownsRes.results.map((t) => ({
-          ...t,
-          created_at: new Date(t.created_at).toISOString(),
-          reversed_at: t.reversed_at ? new Date(t.reversed_at).toISOString() : null,
-        })),
-        notes: notesRes.results.map((n) => ({
+        takedowns: rawTakedowns.map((raw) => {
+          const t = normalizeTakedown(raw);
+          return {
+            ...t,
+            created_at: new Date(t.created_at).toISOString(),
+            reversed_at: t.reversed_at ? new Date(t.reversed_at).toISOString() : null,
+          };
+        }),
+        notes: notes.map((n) => ({
           ...n,
           created_at: new Date(n.created_at).toISOString(),
         })),
@@ -211,7 +247,7 @@ gizletRoutes.get(`/api/v1/gizlets/${KEY}`, (c) =>
 );
 
 gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
-  withStaff(c, { role: "curator" }, async (actor) => {
+  withStaff(c, { role: "curator" }, async (actor, pool) => {
     const r = parseKey(c.req.param("host"), c.req.param("owner"), c.req.param("repo"));
     if (!r) return apiError(c, 404, "not_found", "invalid repository key");
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
@@ -225,17 +261,17 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
     if (v === "blocked" && !isAdmin) {
       return apiError(c, 403, "admin_only", "only admins can block a gizlet");
     }
-    const existing = await c.env.DB.prepare("SELECT * FROM gizlets WHERE repo = ?").bind(r.key).first<GizletRow>();
+    const existing = await queryOne<GizletRow>(pool, "SELECT * FROM gizlets WHERE repo = $1", [r.key]);
     if (!existing) return apiError(c, 404, "not_found", "gizlet is not indexed");
     if (existing.visibility === "blocked" && !isAdmin) {
       return apiError(c, 403, "admin_only", "only admins can unblock a blocked gizlet");
     }
     if (!isAdmin && (v === "published" || v === "listed" || v === "auto")) {
-      const activeTakedown = await c.env.DB.prepare(
-        "SELECT 1 AS hit FROM takedowns WHERE repo = ? AND reversed_at IS NULL LIMIT 1",
-      )
-        .bind(r.key)
-        .first<{ hit: number }>();
+      const activeTakedown = await queryOne<{ hit: number }>(
+        pool,
+        "SELECT 1 AS hit FROM takedowns WHERE repo = $1 AND reversed_at IS NULL LIMIT 1",
+        [r.key],
+      );
       if (activeTakedown) {
         return apiError(c, 403, "admin_only", "only admins can restore a gizlet with an active takedown");
       }
@@ -251,10 +287,8 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
     });
     if (!ok) {
       const [check, activeTakedown] = await Promise.all([
-        c.env.DB.prepare("SELECT visibility FROM gizlets WHERE repo = ?").bind(r.key).first<{ visibility: string }>(),
-        c.env.DB.prepare("SELECT 1 AS hit FROM takedowns WHERE repo = ? AND reversed_at IS NULL LIMIT 1")
-          .bind(r.key)
-          .first<{ hit: number }>(),
+        queryOne<{ visibility: string }>(pool, "SELECT visibility FROM gizlets WHERE repo = $1", [r.key]),
+        queryOne<{ hit: number }>(pool, "SELECT 1 AS hit FROM takedowns WHERE repo = $1 AND reversed_at IS NULL LIMIT 1", [r.key]),
       ]);
       if (check?.visibility === "blocked" && !isAdmin) return apiError(c, 403, "admin_only", "only admins can unblock a blocked gizlet");
       if (activeTakedown && !isAdmin) return apiError(c, 403, "admin_only", "only admins can restore a gizlet with an active takedown");
@@ -269,13 +303,13 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
       });
     }
 
-    const fresh = (await c.env.DB.prepare("SELECT * FROM gizlets WHERE repo = ?").bind(r.key).first<GizletRow>())!;
+    const fresh = (await queryOne<GizletRow>(pool, "SELECT * FROM gizlets WHERE repo = $1", [r.key]))!;
     await writeAudit(c.env, c.req.raw, actor, {
       action: "gizlet.visibility",
       targetType: "gizlet",
       targetId: r.key,
-      before: { visibility: existing.visibility, locked: existing.visibility_locked === 1, reason: existing.visibility_reason },
-      after: { visibility: fresh.visibility, locked: fresh.visibility_locked === 1, reason: fresh.visibility_reason, takedown },
+      before: { visibility: existing.visibility, locked: Boolean(existing.visibility_locked), reason: existing.visibility_reason },
+      after: { visibility: fresh.visibility, locked: Boolean(fresh.visibility_locked), reason: fresh.visibility_reason, takedown },
       reason,
     });
 
@@ -291,12 +325,14 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
 );
 
 gizletRoutes.delete(`/api/v1/gizlets/${KEY}`, (c) =>
-  withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor) => {
+  withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor, pool) => {
     const r = parseKey(c.req.param("host"), c.req.param("owner"), c.req.param("repo"));
     if (!r) return apiError(c, 404, "not_found", "invalid repository key");
-    const existing = await c.env.DB.prepare("SELECT repo, name, visibility, version FROM gizlets WHERE repo = ?")
-      .bind(r.key)
-      .first<Pick<GizletRow, "repo" | "name" | "visibility" | "version">>();
+    const existing = await queryOne<Pick<GizletRow, "repo" | "name" | "visibility" | "version">>(
+      pool,
+      "SELECT repo, name, visibility, version FROM gizlets WHERE repo = $1",
+      [r.key],
+    );
     if (!existing) return apiError(c, 404, "not_found", "gizlet is not indexed");
 
     const ok = await deleteGizlet(c.env, r.key);
@@ -317,24 +353,20 @@ gizletRoutes.delete(`/api/v1/gizlets/${KEY}`, (c) =>
 
 // --- Store Featured (Listed gizlets ordered directly by gizlet.io unified default ranking) ---
 
-const DEFAULT_RANK_SQL =
-  "(100.0 * max(0.0, CAST(g.flame AS REAL)) / (max(0.0, CAST(g.flame AS REAL)) + 200.0) + 30.0 / (1.0 + max(0.0, CAST(?1 - g.created_at AS REAL) / 86400000.0) / 7.0) + 8.0 / (1.0 + max(0.0, CAST(?1 - g.updated_at AS REAL) / 86400000.0) / 3.0))";
-
 gizletRoutes.get("/api/v1/featured", (c) =>
-  withStaff(c, { role: "curator" }, async () => {
-    const now = Date.now();
-    const { results: rows } = await c.env.DB.prepare(
-      `SELECT g.*, ${DEFAULT_RANK_SQL} AS rank_score
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
+    const rows = await queryAll<GizletRow & { live_rank_score: number }>(
+      pool,
+      `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
          FROM gizlets g
         WHERE g.visibility = 'listed'
-          AND g.publish = 1
-          AND g.kind != 'runtime'
+          AND g.publish
+          AND g.kind <> 'runtime'
           AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')
-        ORDER BY rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
+        ORDER BY live_rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
         LIMIT 60`,
-    )
-      .bind(now)
-      .all<GizletRow & { rank_score: number }>();
+      [new Date()],
+    );
 
     return c.json(
       {
@@ -342,7 +374,7 @@ gizletRoutes.get("/api/v1/featured", (c) =>
         gizlets: rows.map((g) => ({
           ...gizletSummary(c.env, g),
           created_at: new Date(g.created_at).toISOString(),
-          rank_score: Math.round(Number(g.rank_score ?? 0) * 100) / 100,
+          rank_score: Math.round(Number(g.live_rank_score ?? 0) * 100) / 100,
         })),
       },
       200,

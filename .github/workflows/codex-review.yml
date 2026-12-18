@@ -47,18 +47,18 @@ jobs:
       review-instructions: >-
         Gizlet Dashboard is a public repository for a Cloudflare Worker (Hono,
         TypeScript, React 19 + shadcn/ui SPA) serving https://dashboard.gizlet.io.
-        It shares D1 (gizlet, gizlet-status), Hyperdrive (Neon Postgres), R2
-        (gizlet-assets, gizlet-cloud), Images, and gizlet-mirror Queue with
-        gizlet/gizlet, and owns only the dedicated DASHBOARD_DB (gizlet-dashboard)
-        D1 database. Pay particular attention to cross-subdomain Better Auth
-        session verification, Personal API Key account-scope validation and
-        gizlet-publish rejection, ADMIN_TOKEN timing-safe comparison and
-        admin-role protection, strict RBAC enforcement (editor/curator/admin),
-        CSRF Origin and Content-Type checks rejecting Origin: null, absence of
-        Access-Control-Allow-Origin: *, sandboxed /blog-frame/preview without
-        allow-same-origin, immutable audit logging on all mutating routes,
-        parameterized SQL in D1 and Postgres, ensuring shared databases are never
-        migrated from this repo, and ensuring no secrets leak into logs, git, or
-        responses.
+        It shares Neon Postgres (via Hyperdrive, public schema), read-only D1
+        (gizlet-status), R2 (gizlet-assets, gizlet-cloud), Images, and
+        gizlet-mirror Queue with gizlet/gizlet, and owns only the isolated
+        `dashboard` Postgres schema (`migrations/pg/`). Pay particular attention
+        to cross-subdomain Better Auth session verification, Personal API Key
+        account-scope validation and gizlet-publish rejection, ADMIN_TOKEN
+        timing-safe comparison and admin-role protection, strict RBAC
+        enforcement (editor/curator/admin), CSRF Origin and Content-Type checks
+        rejecting Origin: null, absence of Access-Control-Allow-Origin: *,
+        sandboxed /blog-frame/preview without allow-same-origin, immutable audit
+        logging on all mutating routes, parameterized SQL in Postgres and
+        STATUS_DB, ensuring the shared `public` schema is never migrated from
+        this repo, and ensuring no secrets leak into logs, git, or responses.
     secrets:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

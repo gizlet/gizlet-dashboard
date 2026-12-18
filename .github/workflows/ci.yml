@@ -77,13 +77,8 @@ jobs:
       - run: pnpm test:unit
       - name: Build dashboard SPA
         run: pnpm build
-      - name: Verify dedicated migrations locally
-        run: |
-          if [[ -d migrations/pg ]]; then
-            node scripts/pg.ts verify-local
-          elif [[ -d migrations/d1 ]]; then
-            pnpm exec wrangler d1 migrations apply gizlet-dashboard --local
-          fi
+      - name: Verify dedicated dashboard Postgres migrations locally
+        run: node scripts/pg.ts verify-local
       - name: Bundle the Worker
         run: pnpm exec wrangler deploy --dry-run --minify --outdir "$RUNNER_TEMP/bundle"
       - name: Install Hurl
@@ -167,8 +162,48 @@ jobs:
           done
       - name: Build dashboard SPA
         run: pnpm build
-      - name: Migrate dedicated audit D1
-        run: pnpm exec wrangler d1 migrations apply gizlet-dashboard --remote
+      - name: Migrate dedicated dashboard Postgres schema
+        run: node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts migrate
+      - name: Freeze writes and complete one-time D1 cutover (if pending)
+        run: |
+          status="$(node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts cutover-status)"
+          echo "dashboard D1 cutover status: $status"
+          if [[ "$status" == "pending" ]]; then
+            # Replace the live D1-backed Worker with a zero-binding 503 stub so neither D1 nor Postgres
+            # can accept writes during drain, final backfill, sequence sync, and full-row parity check.
+            maint="$RUNNER_TEMP/dashboard-maintenance"
+            mkdir -p "$maint"
+            cat > "$maint/worker.js" <<'EOF'
+          export default {
+            async fetch() {
+              return new Response(
+                JSON.stringify({ error: { code: "maintenance", message: "Dashboard database migration in progress" } }),
+                { status: 503, headers: { "content-type": "application/json", "retry-after": "120", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" } },
+              );
+            },
+          };
+          EOF
+            cat > "$maint/wrangler.json" <<'EOF'
+          {
+            "name": "gizlet-dashboard",
+            "main": "worker.js",
+            "compatibility_date": "2026-11-20",
+            "workers_dev": false,
+            "preview_urls": false,
+            "routes": [{ "pattern": "dashboard.gizlet.io", "custom_domain": true }]
+          }
+          EOF
+            pnpm exec wrangler deploy --config "$maint/wrangler.json"
+            # Enforce an engine-level write freeze inside legacy D1 (BEFORE INSERT/UPDATE/DELETE
+            # RAISE(ABORT) triggers on audit_logs and operator_notes) so even long-running in-flight
+            # legacy Worker isolates cannot write a single row after this point.
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts freeze-legacy-d1
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts backfill-d1
+            # Verify D1 freeze triggers, full-column row parity & IDENTITY sequences while still on the 503 stub.
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts mark-cutover-complete
+          else
+            node --network-family-autoselection-attempt-timeout=2000 scripts/pg.ts verify-cutover
+          fi
       - name: Deploy Worker
         env:
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}

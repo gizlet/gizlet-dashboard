@@ -6,7 +6,7 @@ Standalone staff management console for Gizlet (`https://dashboard.gizlet.io`), 
 
 - **Worker (`worker/`)**: Hono API under `/api/v1/*` and sandboxed blog preview frame at `/blog-frame/preview`.
 - **Frontend (`web/`)**: Vite + React 19 + React Router + Tailwind CSS v4 + shadcn/ui (New York / Zinc).
-- **Bindings**: Direct same-account bindings to shared D1 (`gizlet`, `gizlet-status`), Hyperdrive (Neon Postgres), R2 (`gizlet-assets`, `gizlet-cloud`), Cloudflare Images, `gizlet-mirror` Queue (producer only), and dedicated audit D1 (`gizlet-dashboard`, owned by this repository's `migrations/d1/`).
+- **Bindings**: Direct same-account bindings to shared Neon Postgres via Hyperdrive (`public` schema shared with `gizlet/gizlet`, plus isolated `dashboard` schema owned by this repository's `migrations/pg/`), read-only status probes D1 (`gizlet-status`), R2 (`gizlet-assets`, `gizlet-cloud`), Cloudflare Images, and `gizlet-mirror` Queue (producer only).
 - **Direct Cloudflare edge**: Bound only to `dashboard.gizlet.io` with `workers_dev: false` and `preview_urls: false`; never deployed on `.cc` mirrors.
 
 ## Local Development

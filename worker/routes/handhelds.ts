@@ -3,7 +3,17 @@ import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
 import { repositoryIdAt } from "../lib/github.ts";
-import { adoptRepositoryId, claimLink, LINK_MIN, linkProblem, normalizeLinkId, shortUrl, type LinkRow } from "../lib/links.ts";
+import {
+  adoptRepositoryId,
+  claimLink,
+  LINK_MIN,
+  linkProblem,
+  normalizeLinkId,
+  normalizeLinkRow,
+  shortUrl,
+  type RawLinkRow,
+} from "../lib/links.ts";
+import { queryAll, queryExec, queryOne, sqlBinder } from "../lib/pg.ts";
 import { isHostedKey, pagePath, parseRepoAddress, refOfKey } from "../lib/repo.ts";
 
 export const handheldRoutes = new Hono<{ Bindings: Env }>();
@@ -51,7 +61,7 @@ function isValidIsoDate(s: string): boolean {
 }
 
 handheldRoutes.get("/api/v1/handhelds", (c) =>
-  withStaff(c, { role: "curator" }, async () => {
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
     const q = (c.req.query("q") ?? "").trim().toLowerCase();
     const statusFilter = c.req.query("status");
     const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "100", 10) || 100));
@@ -64,16 +74,15 @@ handheldRoutes.get("/api/v1/handhelds", (c) =>
       return apiError(c, 502, "upstream_error", err instanceof Error ? err.message : "could not fetch handheld catalog");
     }
 
-    const [wantsRes, portsRes] = await Promise.all([
-      c.env.DB.prepare("SELECT handheld, COUNT(*) AS n FROM wants GROUP BY handheld").all<{ handheld: string; n: number }>(),
-      c.env.DB.prepare("SELECT handheld, progress, estimated_release_date FROM handheld_ports").all<{
-        handheld: string;
-        progress: PortProgress;
-        estimated_release_date: string | null;
-      }>(),
+    const [wantsRows, portsRows] = await Promise.all([
+      queryAll<{ handheld: string; n: number }>(pool, "SELECT handheld, COUNT(*)::integer AS n FROM wants GROUP BY handheld"),
+      queryAll<{ handheld: string; progress: PortProgress; estimated_release_date: string | null }>(
+        pool,
+        "SELECT handheld, progress, estimated_release_date FROM handheld_ports",
+      ),
     ]);
-    const wants = new Map(wantsRes.results.map((r) => [r.handheld, Number(r.n)]));
-    const ports = new Map(portsRes.results.map((r) => [r.handheld, r]));
+    const wants = new Map(wantsRows.map((r) => [r.handheld, Number(r.n)]));
+    const ports = new Map(portsRows.map((r) => [r.handheld, r]));
 
     let rows = catalog.map((h) => {
       const port = ports.get(h.id);
@@ -113,7 +122,7 @@ handheldRoutes.get("/api/v1/handhelds", (c) =>
 );
 
 handheldRoutes.put("/api/v1/handhelds/:id/port", (c) =>
-  withStaff(c, { role: "curator" }, async (actor) => {
+  withStaff(c, { role: "curator" }, async (actor, pool) => {
     const id = c.req.param("id").trim();
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") return apiError(c, 400, "bad_request", "JSON body required");
@@ -154,18 +163,20 @@ handheldRoutes.put("/api/v1/handhelds/:id/port", (c) =>
       return apiError(c, 400, "bad_request", "estimated_release_date is only allowed when progress is developing");
     }
 
-    const before = await c.env.DB.prepare("SELECT progress, estimated_release_date FROM handheld_ports WHERE handheld = ?")
-      .bind(id)
-      .first<{ progress: PortProgress; estimated_release_date: string | null }>();
+    const before = await queryOne<{ progress: PortProgress; estimated_release_date: string | null }>(
+      pool,
+      "SELECT progress, estimated_release_date FROM handheld_ports WHERE handheld = $1",
+      [id],
+    );
 
     const finalEta = progress === "developing" ? (eta === undefined ? (before?.estimated_release_date ?? null) : eta) : null;
 
-    await c.env.DB.prepare(
-      `INSERT INTO handheld_ports (handheld, progress, estimated_release_date) VALUES (?, ?, ?)
+    await queryExec(
+      pool,
+      `INSERT INTO handheld_ports (handheld, progress, estimated_release_date) VALUES ($1, $2, $3)
        ON CONFLICT (handheld) DO UPDATE SET progress = excluded.progress, estimated_release_date = excluded.estimated_release_date`,
-    )
-      .bind(id, progress, finalEta)
-      .run();
+      [id, progress, finalEta],
+    );
 
     await writeAudit(c.env, c.req.raw, actor, {
       action: "handheld.port",
@@ -186,23 +197,19 @@ handheldRoutes.put("/api/v1/handhelds/:id/port", (c) =>
 // --- Short Links (Admin only) ---
 
 handheldRoutes.get("/api/v1/links", (c) =>
-  withStaff(c, { role: "admin" }, async () => {
+  withStaff(c, { role: "admin" }, async (_actor, pool) => {
     const q = (c.req.query("q") ?? "").trim().slice(0, 100);
     const status = c.req.query("status") ?? "all";
     const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "100", 10) || 100));
     const offset = Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0);
-    const now = Date.now();
+    const nowDate = new Date();
 
     const where: string[] = [];
-    const binds: unknown[] = [];
-    const bind = (v: unknown) => {
-      binds.push(v);
-      return `?${binds.length}`;
-    };
+    const { params, bind } = sqlBinder();
 
     if (status === "active") where.push("expires_at IS NULL");
-    else if (status === "held") where.push(`expires_at IS NOT NULL AND expires_at > ${bind(now)}`);
-    else where.push(`(expires_at IS NULL OR expires_at > ${bind(now)})`);
+    else if (status === "held") where.push(`expires_at IS NOT NULL AND expires_at > ${bind(nowDate)}`);
+    else where.push(`(expires_at IS NULL OR expires_at > ${bind(nowDate)})`);
 
     if (q) {
       const p = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
@@ -210,25 +217,28 @@ handheldRoutes.get("/api/v1/links", (c) =>
     }
 
     const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
-    const { results } = await c.env.DB.prepare(
-      `SELECT * FROM links ${filter} ORDER BY expires_at IS NOT NULL ASC, created_at DESC LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
-    )
-      .bind(...binds)
-      .all<LinkRow>();
+    const results = await queryAll<RawLinkRow>(
+      pool,
+      `SELECT * FROM links ${filter} ORDER BY (expires_at IS NOT NULL) ASC, created_at DESC LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
+      params,
+    );
 
     const more = results.length > limit;
     return c.json(
       {
-        links: results.slice(0, limit).map((l) => ({
-          id: l.id,
-          url: shortUrl(c.env, l.id),
-          repo: l.repo,
-          repository_id: l.repository_id,
-          user_id: l.user_id,
-          status: l.expires_at === null ? "active" : "held",
-          expires_at: l.expires_at ? new Date(l.expires_at).toISOString() : null,
-          created_at: new Date(l.created_at).toISOString(),
-        })),
+        links: results.slice(0, limit).map((raw) => {
+          const l = normalizeLinkRow(raw);
+          return {
+            id: l.id,
+            url: shortUrl(c.env, l.id),
+            repo: l.repo,
+            repository_id: l.repository_id,
+            user_id: l.user_id,
+            status: l.expires_at === null ? "active" : "held",
+            expires_at: l.expires_at ? new Date(l.expires_at).toISOString() : null,
+            created_at: new Date(l.created_at).toISOString(),
+          };
+        }),
         more,
       },
       200,
@@ -238,7 +248,7 @@ handheldRoutes.get("/api/v1/links", (c) =>
 );
 
 handheldRoutes.put("/api/v1/links/:id", (c) =>
-  withStaff(c, { role: "admin" }, async (actor) => {
+  withStaff(c, { role: "admin" }, async (actor, pool) => {
     const id = normalizeLinkId(c.req.param("id"));
     const problem = linkProblem(id, LINK_MIN);
     if (problem) {
@@ -249,9 +259,11 @@ handheldRoutes.put("/api/v1/links/:id", (c) =>
     const ref = typeof body?.repo === "string" ? parseRepoAddress(body.repo) : null;
     if (!ref) return apiError(c, 400, "bad_request", "valid repo address is required");
 
-    let g = await c.env.DB.prepare("SELECT repo, repository_id FROM gizlets WHERE repo = ?")
-      .bind(ref.key)
-      .first<{ repo: string; repository_id: number | null }>();
+    let g = await queryOne<{ repo: string; repository_id: number | null }>(
+      pool,
+      "SELECT repo, repository_id FROM gizlets WHERE repo = $1",
+      [ref.key],
+    );
     if (!g) return apiError(c, 404, "not_found", "gizlet is not indexed");
 
     if (g.repository_id == null && !isHostedKey(g.repo)) {
@@ -264,7 +276,8 @@ handheldRoutes.put("/api/v1/links/:id", (c) =>
       }
     }
 
-    const before = await c.env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
+    const rawBefore = await queryOne<RawLinkRow>(pool, "SELECT * FROM links WHERE id = $1", [id]);
+    const before = rawBefore ? normalizeLinkRow(rawBefore) : null;
     const res = await claimLink(c.env, g, id, actor.userId, true);
     if (!res.ok) return apiError(c, res.code === "not_found" ? 404 : 409, res.code, "could not assign link");
 
@@ -290,13 +303,14 @@ handheldRoutes.put("/api/v1/links/:id", (c) =>
 );
 
 handheldRoutes.delete("/api/v1/links/:id", (c) =>
-  withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor) => {
+  withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor, pool) => {
     const id = normalizeLinkId(c.req.param("id"));
-    const before = await c.env.DB.prepare("SELECT * FROM links WHERE id = ?").bind(id).first<LinkRow>();
-    if (!before) return apiError(c, 404, "not_found", "no such link");
+    const rawBefore = await queryOne<RawLinkRow>(pool, "SELECT * FROM links WHERE id = $1", [id]);
+    if (!rawBefore) return apiError(c, 404, "not_found", "no such link");
+    const before = normalizeLinkRow(rawBefore);
 
-    const del = await c.env.DB.prepare("DELETE FROM links WHERE id = ?").bind(id).run();
-    if (!del.meta.changes) return apiError(c, 404, "not_found", "no such link");
+    const changes = await queryExec(pool, "DELETE FROM links WHERE id = $1", [id]);
+    if (!changes) return apiError(c, 404, "not_found", "no such link");
 
     await writeAudit(c.env, c.req.raw, actor, {
       action: "link.delete",
