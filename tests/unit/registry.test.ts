@@ -12,7 +12,7 @@ import { attachTestPool, type PgEnv } from "../../worker/lib/pg.ts";
 import { setFeatured } from "../../worker/lib/blog.ts";
 import { recordTakedown, reverseTakedownById } from "../../worker/lib/dmca.ts";
 import { claimLink } from "../../worker/lib/links.ts";
-import { reportInfected, setGizletAwesome, setVisibility } from "../../worker/lib/registry.ts";
+import { reportInfected, setGizletAwesome, setGizletHero, setVisibility } from "../../worker/lib/registry.ts";
 import type { Env } from "../../worker/env.ts";
 
 const SCHEMA_SQL = readFileSync(join(import.meta.dirname, "..", "fixtures", "pg-schema.sql"), "utf8");
@@ -407,6 +407,67 @@ describe("registry atomic security regressions (PGlite)", () => {
       assert.ok((await readDirty()) > 0);
 
       // No rows written to fame_records, fame_events, or marks
+      assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM fame_records")).rows[0]!.n, 0);
+      assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM fame_events")).rows[0]!.n, 0);
+      assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM marks")).rows[0]!.n, 0);
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("setGizletHero toggles hero atomically without touching awesome, marks, score, or fame", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date("2026-12-01T00:00:00.000Z");
+      const epoch = new Date(0);
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, latest_tag, version, visibility, awesome, marks, score, flame, created_at, updated_at, checked_at)
+         VALUES
+           ('github.com/acme/hero-app', 'acme', 'hero-app', 'hero-app', 'Hero App', 'app', 'game', 'v1.0.0', '1.0.0', 'listed', false, ARRAY['scanned']::text[], 88, 1234, $1, $1, $1),
+           ('github.com/acme/rt', 'acme', 'rt', 'rt', 'Runtime', 'runtime', 'app', 'v1.0.0', '1.0.0', 'published', false, ARRAY[]::text[], 50, 0, $1, $1, $1)`,
+        [now],
+      );
+      await pg.pool.query(`UPDATE system_state SET updated_at = $1 WHERE key = 'explore_facets_dirty'`, [epoch]);
+
+      const readDirty = async () =>
+        new Date(
+          (await pg.pool.query<{ updated_at: Date | string }>(
+            `SELECT updated_at FROM system_state WHERE key = 'explore_facets_dirty'`,
+          )).rows[0]!.updated_at,
+        ).getTime();
+
+      assert.deepEqual(await setGizletHero(pg.env, "github.com/acme/missing", true), { status: "not_found" });
+      assert.deepEqual(await setGizletHero(pg.env, "github.com/acme/rt", true), { status: "runtime" });
+      assert.deepEqual(await setGizletHero(pg.env, "github.com/acme/rt", false), { status: "runtime" });
+      assert.equal(await readDirty(), 0);
+
+      const setRes = await setGizletHero(pg.env, "github.com/acme/hero-app", true);
+      assert.equal(setRes.status, "ok");
+      assert.equal(setRes.before, false);
+      assert.equal(setRes.changed, true);
+      assert.equal(setRes.gizlet.hero, true);
+      assert.equal(setRes.gizlet.awesome, false);
+      assert.deepEqual(setRes.gizlet.marks, ["scanned"]);
+      assert.equal(setRes.gizlet.score, 88);
+      assert.equal(setRes.gizlet.flame, 1234);
+      assert.equal(new Date(setRes.gizlet.updated_at).toISOString(), now.toISOString());
+      assert.ok((await readDirty()) > 0);
+
+      await pg.pool.query(`UPDATE system_state SET updated_at = $1 WHERE key = 'explore_facets_dirty'`, [epoch]);
+      const noopRes = await setGizletHero(pg.env, "github.com/acme/hero-app", true);
+      assert.equal(noopRes.status, "ok");
+      assert.equal(noopRes.before, true);
+      assert.equal(noopRes.changed, false);
+      assert.equal(await readDirty(), 0);
+
+      const clearRes = await setGizletHero(pg.env, "github.com/acme/hero-app", false);
+      assert.equal(clearRes.status, "ok");
+      assert.equal(clearRes.before, true);
+      assert.equal(clearRes.changed, true);
+      assert.equal(clearRes.gizlet.hero, false);
+      assert.equal(clearRes.gizlet.awesome, false);
+      assert.ok((await readDirty()) > 0);
+
       assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM fame_records")).rows[0]!.n, 0);
       assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM fame_events")).rows[0]!.n, 0);
       assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM marks")).rows[0]!.n, 0);

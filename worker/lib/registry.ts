@@ -39,6 +39,7 @@ export interface GizletRow {
   visibility_locked: boolean;
   publish: boolean;
   awesome: boolean;
+  hero: boolean;
   web_play: boolean;
   background: string[] | string;
   private: boolean;
@@ -196,6 +197,35 @@ export async function setGizletAwesome(
       client,
       "UPDATE gizlets SET awesome = $1 WHERE repo = $2 RETURNING *",
       [awesome, repo],
+    ))!;
+    return { status: "ok", before, changed: true, gizlet: updated };
+  });
+  if (result.status === "ok" && result.changed) {
+    await markExploreFacetsDirty(env).catch(() => {});
+  }
+  return result;
+}
+
+export type SetGizletHeroResult = SetGizletAwesomeResult;
+
+/** Toggle `public.gizlets.hero` atomically without touching `awesome`, `marks`, `score`, or `fame_records`. */
+export async function setGizletHero(
+  env: PgEnv,
+  repo: string,
+  hero: boolean,
+): Promise<SetGizletHeroResult> {
+  const result = await withTransaction<SetGizletHeroResult>(env, async (client) => {
+    const existing = await queryOne<GizletRow>(client, "SELECT * FROM gizlets WHERE repo = $1 FOR UPDATE", [repo]);
+    if (!existing) return { status: "not_found" };
+    if (existing.kind === "runtime") return { status: "runtime" };
+    const before = Boolean(existing.hero);
+    if (before === hero) {
+      return { status: "ok", before, changed: false, gizlet: existing };
+    }
+    const updated = (await queryOne<GizletRow>(
+      client,
+      "UPDATE gizlets SET hero = $1 WHERE repo = $2 RETURNING *",
+      [hero, repo],
     ))!;
     return { status: "ok", before, changed: true, gizlet: updated };
   });

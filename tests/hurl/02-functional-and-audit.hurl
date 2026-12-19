@@ -224,8 +224,109 @@ Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
 jsonpath "$.awesome" count == 0
+jsonpath "$.hero" count == 0
 jsonpath "$.gizlets" count == 2
 jsonpath "$.gizlets[0].awesome" == false
+jsonpath "$.gizlets[0].hero" == false
+
+# Hero toggle (GitHub + hosted keys), independence from awesome, runtime/not-found errors, filtering, and featured sync
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.hero" == true
+jsonpath "$.gizlet.awesome" == false
+jsonpath "$.gizlet.marks" count == 1
+jsonpath "$.gizlet.score" == 92
+jsonpath "$.gizlet.flame" == 4820
+
+PUT {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.hero" == true
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/runtime-godot4/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/runtime-godot4/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/does-not-exist/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 404
+[Asserts]
+jsonpath "$.error.code" == "not_found"
+
+GET {{base}}/api/v1/gizlets?hero=1
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/overeaten"
+jsonpath "$.gizlets[*].repo" contains "gizlet.io/kuro/pixel-synth"
+
+GET {{base}}/api/v1/gizlets?hero=0
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets[*].repo" contains "github.com/momo-dev/gba-companion"
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/runtime-godot4"
+
+GET {{base}}/api/v1/featured
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.hero" count == 2
+jsonpath "$.hero[0].repo" == "github.com/gizlet/overeaten"
+jsonpath "$.hero[1].repo" == "gizlet.io/kuro/pixel-synth"
+jsonpath "$.awesome" count == 0
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.hero" == false
+
+DELETE {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/hero
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.hero" == false
+
+GET {{base}}/api/v1/featured
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.hero" count == 0
 
 # 3. Releases & Malware Scan Override
 GET {{base}}/api/v1/releases?stuck=1
@@ -548,6 +649,32 @@ jsonpath "$.logs[0].before.awesome" == true
 jsonpath "$.logs[0].after.awesome" == false
 
 GET {{base}}/api/v1/audit-logs?action=gizlet.awesome.set&target_id=github.com/gizlet/runtime-godot4
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs" count == 0
+
+GET {{base}}/api/v1/audit-logs?action=gizlet.hero.set&target_id=github.com/gizlet/overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].action" == "gizlet.hero.set"
+jsonpath "$.logs[0].target_type" == "gizlet"
+jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
+jsonpath "$.logs[0].before.hero" == false
+jsonpath "$.logs[0].after.hero" == true
+
+GET {{base}}/api/v1/audit-logs?action=gizlet.hero.clear&target_id=github.com/gizlet/overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].action" == "gizlet.hero.clear"
+jsonpath "$.logs[0].target_type" == "gizlet"
+jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
+jsonpath "$.logs[0].before.hero" == true
+jsonpath "$.logs[0].after.hero" == false
+
+GET {{base}}/api/v1/audit-logs?action=gizlet.hero.set&target_id=github.com/gizlet/runtime-godot4
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]

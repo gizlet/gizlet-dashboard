@@ -168,6 +168,7 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
         visibility_locked = excluded.visibility_locked,
         publish = excluded.publish,
         awesome = false,
+        hero = false,
         marks = excluded.marks,
         score = excluded.score,
         flame = excluded.flame,
