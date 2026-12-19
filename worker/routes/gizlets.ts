@@ -17,6 +17,7 @@ import {
   dlUrl,
   isBlocked,
   parseJson,
+  setGizletAwesome,
   setVisibility,
   VISIBILITIES,
   type GizletRow,
@@ -69,6 +70,7 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: unknown }) 
     locked: Boolean(g.visibility_locked),
     reason: g.visibility_reason,
     publish: Boolean(g.publish),
+    awesome: Boolean(g.awesome),
     marks,
     scanned: marks.includes("scanned"),
     score: g.score,
@@ -93,6 +95,7 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     const source = c.req.query("source");
     const warnings = c.req.query("warnings");
     const publish = c.req.query("publish");
+    const awesome = c.req.query("awesome");
     const sort = c.req.query("sort") ?? "updated";
     const limit = Math.min(100, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
     const offset = Math.min(100_000, Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0));
@@ -120,6 +123,8 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     else if (source === "github") where.push(`g.repo LIKE 'github.com/%'`);
     if (publish === "0") where.push(`NOT g.publish`);
     else if (publish === "1") where.push(`g.publish`);
+    if (awesome === "0") where.push(`NOT g.awesome`);
+    else if (awesome === "1") where.push(`g.awesome`);
     if (warnings === "1") where.push(`coalesce(r.warnings, '[]'::jsonb) <> '[]'::jsonb`);
     else if (warnings === "0") where.push(`coalesce(r.warnings, '[]'::jsonb) = '[]'::jsonb`);
 
@@ -324,6 +329,31 @@ gizletRoutes.post(`/api/v1/gizlets/${KEY}/visibility`, (c) =>
   }),
 );
 
+const setAwesomeHandler = (awesome: boolean) => (c: Parameters<typeof withStaff>[0]) =>
+  withStaff(c, { role: "curator", allowEmptyBody: true }, async (actor) => {
+    const r = parseKey(c.req.param("host") ?? "", c.req.param("owner") ?? "", c.req.param("repo") ?? "");
+    if (!r) return apiError(c, 404, "not_found", "invalid repository key");
+
+    const result = await setGizletAwesome(c.env, r.key, awesome);
+    if (result.status === "not_found") return apiError(c, 404, "not_found", "gizlet is not indexed");
+    if (result.status === "runtime") {
+      return apiError(c, 400, "bad_request", "runtime gizlets cannot be marked awesome");
+    }
+
+    await writeAudit(c.env, c.req.raw, actor, {
+      action: awesome ? "gizlet.awesome.set" : "gizlet.awesome.clear",
+      targetType: "gizlet",
+      targetId: r.key,
+      before: { awesome: result.before },
+      after: { awesome },
+    });
+
+    return c.json({ gizlet: gizletSummary(c.env, result.gizlet) }, 200, { "cache-control": "no-store" });
+  });
+
+gizletRoutes.put(`/api/v1/gizlets/${KEY}/awesome`, setAwesomeHandler(true));
+gizletRoutes.delete(`/api/v1/gizlets/${KEY}/awesome`, setAwesomeHandler(false));
+
 gizletRoutes.delete(`/api/v1/gizlets/${KEY}`, (c) =>
   withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor, pool) => {
     const r = parseKey(c.req.param("host"), c.req.param("owner"), c.req.param("repo"));
@@ -351,31 +381,47 @@ gizletRoutes.delete(`/api/v1/gizlets/${KEY}`, (c) =>
   }),
 );
 
-// --- Store Featured (Listed gizlets ordered directly by gizlet.io unified default ranking) ---
+// --- Store Featured (Listed gizlets in unified default ranking + curated awesome = true list) ---
 
 gizletRoutes.get("/api/v1/featured", (c) =>
   withStaff(c, { role: "curator" }, async (_actor, pool) => {
-    const rows = await queryAll<GizletRow & { live_rank_score: number }>(
-      pool,
-      `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
-         FROM gizlets g
-        WHERE g.visibility = 'listed'
-          AND g.publish
-          AND g.kind <> 'runtime'
-          AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')
-        ORDER BY live_rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
-        LIMIT 60`,
-      [new Date()],
-    );
+    const now = new Date();
+    const [rows, awesomeRows] = await Promise.all([
+      queryAll<GizletRow & { live_rank_score: number }>(
+        pool,
+        `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
+           FROM gizlets g
+          WHERE g.visibility = 'listed'
+            AND g.publish
+            AND g.kind <> 'runtime'
+            AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')
+          ORDER BY live_rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
+          LIMIT 60`,
+        [now],
+      ),
+      queryAll<GizletRow & { live_rank_score: number }>(
+        pool,
+        `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
+           FROM gizlets g
+          WHERE g.awesome
+            AND g.kind <> 'runtime'
+          ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC
+          LIMIT 200`,
+        [now],
+      ),
+    ]);
+
+    const toItem = (g: GizletRow & { live_rank_score: number }) => ({
+      ...gizletSummary(c.env, g),
+      created_at: new Date(g.created_at).toISOString(),
+      rank_score: Math.round(Number(g.live_rank_score ?? 0) * 100) / 100,
+    });
 
     return c.json(
       {
         mode: "default",
-        gizlets: rows.map((g) => ({
-          ...gizletSummary(c.env, g),
-          created_at: new Date(g.created_at).toISOString(),
-          rank_score: Math.round(Number(g.live_rank_score ?? 0) * 100) / 100,
-        })),
+        gizlets: rows.map(toItem),
+        awesome: awesomeRows.map(toItem),
       },
       200,
       { "cache-control": "no-store" },

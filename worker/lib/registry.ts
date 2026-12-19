@@ -38,6 +38,7 @@ export interface GizletRow {
   visibility_reason: string | null;
   visibility_locked: boolean;
   publish: boolean;
+  awesome: boolean;
   web_play: boolean;
   background: string[] | string;
   private: boolean;
@@ -170,6 +171,38 @@ export async function setVisibility(
   await markExploreFacetsDirty(env).catch(() => {});
   await noteListing(env, repo, before, actor, localAuthorCheck(env)).catch((e) => console.error("noteListing failed", repo, e));
   return true;
+}
+
+export type SetGizletAwesomeResult =
+  | { status: "ok"; before: boolean; changed: boolean; gizlet: GizletRow }
+  | { status: "not_found" }
+  | { status: "runtime" };
+
+/** Toggle `public.gizlets.awesome` atomically without touching `marks`, `score`, or `fame_records`. */
+export async function setGizletAwesome(
+  env: PgEnv,
+  repo: string,
+  awesome: boolean,
+): Promise<SetGizletAwesomeResult> {
+  const result = await withTransaction<SetGizletAwesomeResult>(env, async (client) => {
+    const existing = await queryOne<GizletRow>(client, "SELECT * FROM gizlets WHERE repo = $1 FOR UPDATE", [repo]);
+    if (!existing) return { status: "not_found" };
+    if (existing.kind === "runtime") return { status: "runtime" };
+    const before = Boolean(existing.awesome);
+    if (before === awesome) {
+      return { status: "ok", before, changed: false, gizlet: existing };
+    }
+    const updated = (await queryOne<GizletRow>(
+      client,
+      "UPDATE gizlets SET awesome = $1 WHERE repo = $2 RETURNING *",
+      [awesome, repo],
+    ))!;
+    return { status: "ok", before, changed: true, gizlet: updated };
+  });
+  if (result.status === "ok" && result.changed) {
+    await markExploreFacetsDirty(env).catch(() => {});
+  }
+  return result;
 }
 
 export async function deleteGizlet(env: PgEnv & Pick<Env, "BUCKET">, repo: string): Promise<boolean> {

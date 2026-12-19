@@ -276,6 +276,99 @@ GET {{base}}/api/v1/gizlets
 Authorization: Bearer {{curator_bearer}}
 HTTP 200
 
+# Awesome toggle auth, CSRF, and RBAC (requires curator; rejects unauth, member, publish scope, editor, bad Origin/CT)
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+HTTP 401
+[Asserts]
+jsonpath "$.error.code" == "unauthorized"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+HTTP 401
+[Asserts]
+jsonpath "$.error.code" == "unauthorized"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Authorization: Bearer {{member_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_staff"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Authorization: Bearer {{member_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_staff"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Authorization: Bearer {{publish_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "scope"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Authorization: Bearer {{editor_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_curator"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Authorization: Bearer {{editor_bearer}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_curator"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{curator_cookie}}
+Origin: null
+Content-Type: application/json
+{}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "invalid_origin"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{curator_cookie}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "invalid_origin"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{curator_cookie}}
+Origin: https://evil.example
+Content-Type: application/json
+{}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "invalid_origin"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{curator_cookie}}
+Origin: {{origin}}
+Content-Type: text/plain
+{}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+# Curator CAN toggle awesome on and back off with valid cookie + Origin + JSON Content-Type
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{curator_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == true
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{curator_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == false
+
 # Curator can record an unpublished takedown, but CANNOT restore/clear it via published/listed/auto visibility
 POST {{base}}/api/v1/dmca/takedowns
 Authorization: Bearer {{curator_bearer}}
