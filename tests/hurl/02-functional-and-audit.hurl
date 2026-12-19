@@ -46,6 +46,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
 jsonpath "$.gizlets[0].names['zh-CN']" == "自助大胃王"
+jsonpath "$.gizlets[0].awesome" == false
 
 # Searching by localized Chinese name matches values in g.names without matching locale keys
 GET {{base}}/api/v1/gizlets?q=%E5%A4%A7%E8%83%83%E7%8E%8B
@@ -67,6 +68,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.gizlet.name" == "Overeaten"
 jsonpath "$.gizlet.names['zh-CN']" == "自助大胃王"
+jsonpath "$.gizlet.awesome" == false
 jsonpath "$.releases" count >= 1
 
 POST {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/visibility
@@ -99,7 +101,84 @@ Cookie: {{admin_cookie}}
 Origin: {{origin}}
 HTTP 204
 
-# Store Featured returns listed gizlets directly in unified default rank order
+# Awesome toggle (GitHub + hosted keys), runtime/not-found errors, filtering, and Store Featured sync
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == true
+jsonpath "$.gizlet.marks" count == 1
+jsonpath "$.gizlet.marks[0]" == "scanned"
+jsonpath "$.gizlet.score" == 92
+jsonpath "$.gizlet.flame" == 4820
+
+PUT {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == true
+
+# Idempotent repeat PUT succeeds
+PUT {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == true
+
+# Runtime gizlets are rejected with 400; missing gizlets return 404
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/runtime-godot4/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/runtime-godot4/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/does-not-exist/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 404
+[Asserts]
+jsonpath "$.error.code" == "not_found"
+
+GET {{base}}/api/v1/gizlets?awesome=1
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/overeaten"
+jsonpath "$.gizlets[*].repo" contains "gizlet.io/kuro/pixel-synth"
+
+GET {{base}}/api/v1/gizlets?awesome=0
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets[*].repo" contains "github.com/momo-dev/gba-companion"
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/runtime-godot4"
+
+# Store Featured returns listed gizlets in unified default rank order plus curated awesome list
 GET {{base}}/api/v1/featured
 Cookie: {{admin_cookie}}
 HTTP 200
@@ -107,9 +186,46 @@ HTTP 200
 jsonpath "$.mode" == "default"
 jsonpath "$.gizlets" count == 2
 jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
+jsonpath "$.gizlets[0].awesome" == true
 jsonpath "$.gizlets[0].names['zh-CN']" == "自助大胃王"
 jsonpath "$.gizlets[1].repo" == "gizlet.io/kuro/pixel-synth"
 jsonpath "$.gizlets[0].rank_score" > 0
+jsonpath "$.awesome" count == 2
+jsonpath "$.awesome[0].repo" == "github.com/gizlet/overeaten"
+jsonpath "$.awesome[1].repo" == "gizlet.io/kuro/pixel-synth"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == false
+jsonpath "$.gizlet.marks" count == 1
+jsonpath "$.gizlet.marks[0]" == "scanned"
+jsonpath "$.gizlet.score" == 92
+
+DELETE {{base}}/api/v1/gizlets/gizlet.io/kuro/pixel-synth/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == false
+
+GET {{base}}/api/v1/gizlets?awesome=1
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 0
+
+GET {{base}}/api/v1/featured
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.awesome" count == 0
+jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets[0].awesome" == false
 
 # 3. Releases & Malware Scan Override
 GET {{base}}/api/v1/releases?stuck=1
@@ -410,6 +526,32 @@ HTTP 200
 [Asserts]
 jsonpath "$.logs[0].action" == "gizlet.visibility"
 jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
+
+GET {{base}}/api/v1/audit-logs?action=gizlet.awesome.set&target_id=github.com/gizlet/overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].action" == "gizlet.awesome.set"
+jsonpath "$.logs[0].target_type" == "gizlet"
+jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
+jsonpath "$.logs[0].before.awesome" == false
+jsonpath "$.logs[0].after.awesome" == true
+
+GET {{base}}/api/v1/audit-logs?action=gizlet.awesome.clear&target_id=github.com/gizlet/overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].action" == "gizlet.awesome.clear"
+jsonpath "$.logs[0].target_type" == "gizlet"
+jsonpath "$.logs[0].actor_email" == "alice@gizlet.test"
+jsonpath "$.logs[0].before.awesome" == true
+jsonpath "$.logs[0].after.awesome" == false
+
+GET {{base}}/api/v1/audit-logs?action=gizlet.awesome.set&target_id=github.com/gizlet/runtime-godot4
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs" count == 0
 
 GET {{base}}/api/v1/audit-logs?action=dmca.takedown
 Cookie: {{admin_cookie}}

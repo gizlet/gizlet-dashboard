@@ -1348,6 +1348,9 @@ VALUES
   ('explore_facets_refreshed', to_timestamp(0)),
   ('fame_leaderboard_refreshed', to_timestamp(0))
 ON CONFLICT (key) DO NOTHING;
+-- Mirrors gizlet/gizlet migrations/pg/0019_gizlets_awesome.sql (local PGlite test fixture only).
+ALTER TABLE gizlets ADD COLUMN awesome BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX idx_gizlets_awesome ON gizlets (awesome) WHERE awesome = true;
 -- Dedicated dashboard audit & operator notes in isolated `dashboard` schema.
 -- Owned exclusively by gizlet/gizlet-dashboard (run with gizlet_dashboard_migrator).
 -- Intentionally omits foreign keys to public."user" so audit trails remain immutable across account deletions.

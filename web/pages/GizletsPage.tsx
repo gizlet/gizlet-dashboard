@@ -7,7 +7,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { Trash2, X } from "lucide-react";
+import { Star, Trash2, X } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { formatDateTime, formatRelative } from "@/lib/utils";
@@ -22,6 +22,7 @@ import {
   DialogTitle,
   Sheet,
   SheetContent,
+  Switch,
   Table,
   Tabs,
   TabsContent,
@@ -46,6 +47,7 @@ interface GizletItem {
   locked: boolean;
   reason: string | null;
   publish: boolean;
+  awesome: boolean;
   marks: string[];
   scanned: boolean;
   score: number;
@@ -96,6 +98,34 @@ function visBadge(v: string, label: string) {
   );
 }
 
+function awesomeBadge(label: string) {
+  return (
+    <Badge variant="violet">
+      <Star className="h-2.5 w-2.5 fill-current" />
+      {label}
+    </Badge>
+  );
+}
+
+function useToggleAwesome() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { t } = useI18n();
+  return useMutation({
+    mutationFn: ({ repo, awesome }: { repo: string; awesome: boolean }) =>
+      apiFetch<{ gizlet: GizletItem }>(`/api/v1/gizlets/${repo}/awesome`, {
+        method: awesome ? "PUT" : "DELETE",
+      }),
+    onSuccess: (_data, { repo, awesome }) => {
+      toast(t(awesome ? "gizlets.toast.awesomeSet" : "gizlets.toast.awesomeCleared", { repo }));
+      void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["featured"] });
+      void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.awesomeFailed"), "error"),
+  });
+}
+
 const colHelper = createColumnHelper<GizletItem>();
 
 export function GizletsPage({ session }: { session: SessionInfo }) {
@@ -107,9 +137,12 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   const [sourceFilter, setSourceFilter] = React.useState("");
   const [warnFilter, setWarnFilter] = React.useState("");
   const [publishFilter, setPublishFilter] = React.useState("");
+  const [awesomeFilter, setAwesomeFilter] = React.useState("");
   const [sort, setSort] = React.useState("updated");
   const [inspectRepo, setInspectRepo] = React.useState<string | null>(params.get("inspect"));
   const { locale, t, tEnum, localizedName } = useI18n();
+  const canCurate = session.abilities.gizlets;
+  const awesomeMut = useToggleAwesome();
 
   React.useEffect(() => {
     const target = params.get("inspect");
@@ -124,10 +157,11 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
     if (sourceFilter) p.set("source", sourceFilter);
     if (warnFilter) p.set("warnings", warnFilter);
     if (publishFilter) p.set("publish", publishFilter);
+    if (awesomeFilter) p.set("awesome", awesomeFilter);
     p.set("sort", sort);
     p.set("limit", "100");
     return p.toString();
-  }, [search, visFilter, kindFilter, sourceFilter, warnFilter, publishFilter, sort]);
+  }, [search, visFilter, kindFilter, sourceFilter, warnFilter, publishFilter, awesomeFilter, sort]);
 
   const { data, isLoading } = useQuery({
     queryKey: ["gizlets", queryStr],
@@ -181,15 +215,44 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
           const g = info.row.original;
           return (
             <div className="flex flex-wrap gap-1">
+              {g.awesome && awesomeBadge(t("gizlets.mark.awesome"))}
               {g.scanned && <Badge variant="info">{t("gizlets.mark.scanned")}</Badge>}
               {g.warnings.length > 0 && (
                 <Badge variant="warning">{t("gizlets.mark.warnCount", { n: g.warnings.length })}</Badge>
               )}
-              {!g.scanned && !g.warnings.length && <span className="text-muted-foreground">—</span>}
+              {!g.awesome && !g.scanned && !g.warnings.length && <span className="text-muted-foreground">—</span>}
             </div>
           );
         },
       }),
+      ...(canCurate
+        ? [
+            colHelper.display({
+              id: "awesome",
+              header: () => <div className="text-center">{t("gizlets.col.awesome")}</div>,
+              cell: (info) => {
+                const g = info.row.original;
+                if (g.kind === "runtime") {
+                  return (
+                    <div className="flex justify-center" title={t("gizlets.awesome.runtimeHint")}>
+                      <span className="text-muted-foreground">—</span>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="flex justify-center" onClick={(e) => e.stopPropagation()}>
+                    <Switch
+                      checked={g.awesome}
+                      disabled={awesomeMut.isPending}
+                      aria-label={t("gizlets.awesome.toggleAria", { name: localizedName(g.names, g.name) })}
+                      onCheckedChange={(checked) => awesomeMut.mutate({ repo: g.repo, awesome: checked })}
+                    />
+                  </div>
+                );
+              },
+            }),
+          ]
+        : []),
       colHelper.accessor("flame", {
         header: () => <div className="text-right">{t("gizlets.col.flame")}</div>,
         cell: (info) => <div className="tnum text-right font-mono">{info.getValue().toLocaleString()}</div>,
@@ -199,7 +262,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
         cell: (info) => <span className="whitespace-nowrap text-muted-foreground">{formatRelative(info.getValue(), locale)}</span>,
       }),
     ],
-    [locale, t, tEnum, localizedName],
+    [locale, t, tEnum, localizedName, canCurate, awesomeMut.isPending, awesomeMut.mutate],
   );
 
   const table = useReactTable({
@@ -290,6 +353,16 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               <option value="0">{t("gizlets.filter.publishNo")}</option>
             </NativeSelect>
             <NativeSelect
+              value={awesomeFilter}
+              onChange={(e) => setAwesomeFilter(e.target.value)}
+              aria-label={t("gizlets.filter.awesomeAria")}
+              className="w-full sm:w-auto"
+            >
+              <option value="">{t("gizlets.filter.awesomeAny")}</option>
+              <option value="1">{t("gizlets.filter.awesomeYes")}</option>
+              <option value="0">{t("gizlets.filter.awesomeNo")}</option>
+            </NativeSelect>
+            <NativeSelect
               value={sort}
               onChange={(e) => setSort(e.target.value)}
               aria-label={t("gizlets.sort.aria")}
@@ -345,13 +418,14 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
       </TabsContent>
 
       <TabsContent value="featured">
-        <FeaturedEditor onInspect={setInspectRepo} />
+        <FeaturedEditor canCurate={canCurate} onInspect={setInspectRepo} />
       </TabsContent>
 
       {inspectRepo && (
         <GizletInspectorSheet
           repo={inspectRepo}
           isAdmin={session.roles.includes("admin")}
+          canCurate={canCurate}
           onClose={closeSheet}
         />
       )}
@@ -359,10 +433,21 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   );
 }
 
-function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmin: boolean; onClose: () => void }) {
+function GizletInspectorSheet({
+  repo,
+  isAdmin,
+  canCurate,
+  onClose,
+}: {
+  repo: string;
+  isAdmin: boolean;
+  canCurate: boolean;
+  onClose: () => void;
+}) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const { t, tEnum, localizedName } = useI18n();
+  const awesomeMut = useToggleAwesome();
 
   const { data, isLoading } = useQuery({
     queryKey: ["gizlet-detail", repo],
@@ -454,12 +539,30 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
               <>
                 <div className="flex flex-wrap gap-1.5">
                   {visBadge(g.visibility, tEnum("vis", g.visibility))}
+                  {g.awesome && awesomeBadge(t("gizlets.mark.awesome"))}
                   <Badge>{tEnum("kind", g.kind)}</Badge>
                   {g.version && <Badge className="font-mono">v{g.version}</Badge>}
                   <Badge className="font-mono">{tEnum("source", g.source)}</Badge>
                   <Badge className="tnum font-mono">{t("gizlets.inspector.score", { n: g.score })}</Badge>
                   <Badge className="tnum font-mono">{t("gizlets.inspector.flame", { n: g.flame })}</Badge>
                 </div>
+
+                {canCurate && (
+                  <div className="flex items-center justify-between gap-3 rounded-md border border-border p-3.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-xs font-medium">{t("gizlets.inspector.awesome")}</div>
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        {g.kind === "runtime" ? t("gizlets.awesome.runtimeHint") : t("gizlets.inspector.awesomeDesc")}
+                      </p>
+                    </div>
+                    <Switch
+                      checked={g.awesome}
+                      disabled={g.kind === "runtime" || awesomeMut.isPending}
+                      aria-label={t("gizlets.awesome.toggleAria", { name: localizedName(g.names, g.name) })}
+                      onCheckedChange={(checked) => awesomeMut.mutate({ repo: g.repo, awesome: checked })}
+                    />
+                  </div>
+                )}
 
                 <div className="flex flex-col gap-2.5 rounded-md border border-border p-3.5">
                   <label className="text-xs font-medium">{t("gizlets.inspector.visibility")}</label>
@@ -635,21 +738,110 @@ function GizletInspectorSheet({ repo, isAdmin, onClose }: { repo: string; isAdmi
   );
 }
 
-function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
-  const { locale, t, localizedName } = useI18n();
+function FeaturedEditor({ canCurate, onInspect }: { canCurate: boolean; onInspect: (repo: string) => void }) {
+  const { locale, t, tEnum, localizedName } = useI18n();
+  const awesomeMut = useToggleAwesome();
 
   const { data, isLoading } = useQuery({
     queryKey: ["featured"],
-    queryFn: () => apiFetch<{ mode: "default"; gizlets: FeaturedGizletItem[] }>("/api/v1/featured"),
+    queryFn: () =>
+      apiFetch<{ mode: "default"; gizlets: FeaturedGizletItem[]; awesome: FeaturedGizletItem[] }>("/api/v1/featured"),
   });
 
   if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">{t("gizlets.featured.loading")}</div>;
 
+  const awesomeItems = data?.awesome ?? [];
   const items = data?.gizlets ?? [];
 
   return (
     <div className="flex flex-col gap-4">
       <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>{t("gizlets.featured.awesomeTitle", { n: awesomeItems.length })}</CardTitle>
+            <CardDescription>
+              {t("gizlets.featured.awesomeDescPrefix")}
+              <code>awesome = true</code>
+              {t("gizlets.featured.awesomeDescMid1")}
+              <code>flame</code>
+              {t("gizlets.featured.awesomeDescMid2")}
+              <code>listed</code>
+              {t("gizlets.featured.awesomeDescMid3")}
+              <code>publish=true</code>
+              {t("gizlets.featured.awesomeDescSuffix")}
+            </CardDescription>
+          </div>
+        </CardHeader>
+      </Card>
+
+      <Table>
+        <thead>
+          <tr>
+            <Th className="w-12">#</Th>
+            <Th>{t("gizlets.col.gizlet")}</Th>
+            <Th>{t("gizlets.col.visibility")}</Th>
+            <Th>{t("gizlets.featured.col.categoryPlatform")}</Th>
+            <Th className="text-right">{t("gizlets.col.flame")}</Th>
+            <Th>{t("gizlets.col.updated")}</Th>
+            {canCurate && <Th className="text-center">{t("gizlets.col.awesome")}</Th>}
+          </tr>
+        </thead>
+        <tbody>
+          {awesomeItems.length === 0 ? (
+            <tr>
+              <Td colSpan={canCurate ? 7 : 6} className="py-8 text-center text-muted-foreground">
+                {t("gizlets.featured.awesomeEmpty")}
+              </Td>
+            </tr>
+          ) : (
+            awesomeItems.map((g, idx) => (
+              <tr key={g.repo} className="hover:bg-muted/40">
+                <Td className="font-mono text-muted-foreground">{idx + 1}</Td>
+                <Td>
+                  <button
+                    type="button"
+                    onClick={() => onInspect(g.repo)}
+                    className="cursor-pointer text-left hover:underline"
+                  >
+                    <div className="font-semibold">{localizedName(g.names, g.name)}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
+                  </button>
+                </Td>
+                <Td>
+                  <div className="flex flex-wrap items-center gap-1 whitespace-nowrap">
+                    {visBadge(g.visibility, tEnum("vis", g.visibility))}
+                    {!g.publish && <Badge variant="warning">publish=false</Badge>}
+                  </div>
+                </Td>
+                <Td>
+                  <Badge variant="outline">{g.category}</Badge>
+                  {g.platform && (
+                    <Badge variant="info" className="ml-1 font-mono">
+                      {g.platform}
+                    </Badge>
+                  )}
+                </Td>
+                <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
+                <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.updated_at, locale)}</Td>
+                {canCurate && (
+                  <Td>
+                    <div className="flex justify-center">
+                      <Switch
+                        checked={g.awesome}
+                        disabled={awesomeMut.isPending}
+                        aria-label={t("gizlets.awesome.toggleAria", { name: localizedName(g.names, g.name) })}
+                        onCheckedChange={(checked) => awesomeMut.mutate({ repo: g.repo, awesome: checked })}
+                      />
+                    </div>
+                  </Td>
+                )}
+              </tr>
+            ))
+          )}
+        </tbody>
+      </Table>
+
+      <Card className="mt-2">
         <CardHeader>
           <div>
             <CardTitle>{t("gizlets.featured.title", { n: items.length })}</CardTitle>
@@ -672,6 +864,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
             <Th className="w-12">#</Th>
             <Th>{t("gizlets.col.gizlet")}</Th>
             <Th>{t("gizlets.featured.col.categoryPlatform")}</Th>
+            <Th className="text-center">{t("gizlets.col.awesome")}</Th>
             <Th className="text-right">{t("gizlets.col.flame")}</Th>
             <Th className="text-right">{t("gizlets.featured.col.rankScore")}</Th>
             <Th>{t("gizlets.col.updated")}</Th>
@@ -680,7 +873,7 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
         <tbody>
           {items.length === 0 ? (
             <tr>
-              <Td colSpan={6} className="py-8 text-center text-muted-foreground">
+              <Td colSpan={7} className="py-8 text-center text-muted-foreground">
                 {t("gizlets.featured.empty")}
               </Td>
             </tr>
@@ -705,6 +898,22 @@ function FeaturedEditor({ onInspect }: { onInspect: (repo: string) => void }) {
                       {g.platform}
                     </Badge>
                   )}
+                </Td>
+                <Td>
+                  <div className="flex justify-center">
+                    {canCurate ? (
+                      <Switch
+                        checked={g.awesome}
+                        disabled={awesomeMut.isPending}
+                        aria-label={t("gizlets.awesome.toggleAria", { name: localizedName(g.names, g.name) })}
+                        onCheckedChange={(checked) => awesomeMut.mutate({ repo: g.repo, awesome: checked })}
+                      />
+                    ) : g.awesome ? (
+                      awesomeBadge(t("gizlets.mark.awesome"))
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </div>
                 </Td>
                 <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
                 <Td className="text-right font-mono text-muted-foreground">{g.rank_score.toFixed(1)}</Td>

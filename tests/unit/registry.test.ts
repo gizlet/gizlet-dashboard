@@ -12,7 +12,7 @@ import { attachTestPool, type PgEnv } from "../../worker/lib/pg.ts";
 import { setFeatured } from "../../worker/lib/blog.ts";
 import { recordTakedown, reverseTakedownById } from "../../worker/lib/dmca.ts";
 import { claimLink } from "../../worker/lib/links.ts";
-import { reportInfected, setVisibility } from "../../worker/lib/registry.ts";
+import { reportInfected, setGizletAwesome, setVisibility } from "../../worker/lib/registry.ts";
 import type { Env } from "../../worker/env.ts";
 
 const SCHEMA_SQL = readFileSync(join(import.meta.dirname, "..", "fixtures", "pg-schema.sql"), "utf8");
@@ -346,6 +346,70 @@ describe("registry atomic security regressions (PGlite)", () => {
       assert.equal(stored.size, 0, `expected all infected package and asset objects deleted, remaining: ${[...stored]}`);
       assert.ok(deletedR2Keys.includes("github.com/acme/asset-app/v1.0.0/assets/r2/audio.gzla"));
       assert.ok(deletedR2Keys.includes("github.com/acme/asset-app/v1.0.0/assets/r2/extra.gzla"));
+    } finally {
+      await pg.close();
+    }
+  });
+
+  it("setGizletAwesome toggles awesome atomically, marks explore facets dirty, rejects runtimes, and leaves marks/score/fame untouched", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date("2026-12-01T00:00:00.000Z");
+      const epoch = new Date(0);
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, latest_tag, version, visibility, marks, score, flame, created_at, updated_at, checked_at)
+         VALUES
+           ('github.com/acme/great-app', 'acme', 'great-app', 'great-app', 'Great App', 'app', 'game', 'v1.0.0', '1.0.0', 'listed', ARRAY['scanned']::text[], 88, 1234, $1, $1, $1),
+           ('github.com/acme/rt', 'acme', 'rt', 'rt', 'Runtime', 'runtime', 'app', 'v1.0.0', '1.0.0', 'published', ARRAY[]::text[], 50, 0, $1, $1, $1)`,
+        [now],
+      );
+      await pg.pool.query(`UPDATE system_state SET updated_at = $1 WHERE key = 'explore_facets_dirty'`, [epoch]);
+
+      const readDirty = async () =>
+        new Date(
+          (await pg.pool.query<{ updated_at: Date | string }>(
+            `SELECT updated_at FROM system_state WHERE key = 'explore_facets_dirty'`,
+          )).rows[0]!.updated_at,
+        ).getTime();
+
+      // Missing and runtime repos are rejected without dirtying facets
+      assert.deepEqual(await setGizletAwesome(pg.env, "github.com/acme/missing", true), { status: "not_found" });
+      assert.deepEqual(await setGizletAwesome(pg.env, "github.com/acme/rt", true), { status: "runtime" });
+      assert.deepEqual(await setGizletAwesome(pg.env, "github.com/acme/rt", false), { status: "runtime" });
+      assert.equal(await readDirty(), 0);
+
+      // false -> true
+      const setRes = await setGizletAwesome(pg.env, "github.com/acme/great-app", true);
+      assert.equal(setRes.status, "ok");
+      assert.equal(setRes.before, false);
+      assert.equal(setRes.changed, true);
+      assert.equal(setRes.gizlet.awesome, true);
+      assert.deepEqual(setRes.gizlet.marks, ["scanned"]);
+      assert.equal(setRes.gizlet.score, 88);
+      assert.equal(setRes.gizlet.flame, 1234);
+      assert.equal(new Date(setRes.gizlet.updated_at).toISOString(), now.toISOString());
+      assert.ok((await readDirty()) > 0);
+
+      // Idempotent true -> true does not bump dirty watermark
+      await pg.pool.query(`UPDATE system_state SET updated_at = $1 WHERE key = 'explore_facets_dirty'`, [epoch]);
+      const noopRes = await setGizletAwesome(pg.env, "github.com/acme/great-app", true);
+      assert.equal(noopRes.status, "ok");
+      assert.equal(noopRes.before, true);
+      assert.equal(noopRes.changed, false);
+      assert.equal(await readDirty(), 0);
+
+      // true -> false
+      const clearRes = await setGizletAwesome(pg.env, "github.com/acme/great-app", false);
+      assert.equal(clearRes.status, "ok");
+      assert.equal(clearRes.before, true);
+      assert.equal(clearRes.changed, true);
+      assert.equal(clearRes.gizlet.awesome, false);
+      assert.ok((await readDirty()) > 0);
+
+      // No rows written to fame_records, fame_events, or marks
+      assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM fame_records")).rows[0]!.n, 0);
+      assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM fame_events")).rows[0]!.n, 0);
+      assert.equal((await pg.pool.query<{ n: number }>("SELECT count(*) AS n FROM marks")).rows[0]!.n, 0);
     } finally {
       await pg.close();
     }
