@@ -21,6 +21,8 @@ export interface Env {
   IMAGES: ImagesBinding;
   /** Shared gizlet-mirror Queue (producer only). */
   MIRROR: Queue<MirrorJob>;
+  /** Dedicated quality judger Queue (producer only). */
+  QUALITY: Queue<{ id: string }>;
   /** Static SPA assets (dist/client). */
   ASSETS: Fetcher;
 

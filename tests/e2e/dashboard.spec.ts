@@ -189,6 +189,33 @@ test.describe("Gizlet Dashboard E2E", () => {
     await expect(page.getByText("blog.publish")).toBeVisible();
   });
 
+  test("admin opens the quality queue, switches language, and scores one release package", async ({ page, request }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_quality_admin", name: "Quality Admin", email: "quality@e2e.test", roles: ["admin"] },
+    });
+    expect(res.ok()).toBeTruthy();
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/quality");
+    await expect(page.getByRole("heading", { name: "Quality queue" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Scoring jobs" })).toBeVisible();
+    await expect(page.getByPlaceholder("Search repo, tag, package, ID")).toBeVisible();
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "质量评分队列" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "评分任务" })).toBeVisible();
+
+    await page.getByRole("button", { name: "发布与安全扫描", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "发布版本、镜像队列与安全扫描" })).toBeVisible();
+    await expect(page.getByText("github.com/gizlet/overeaten", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "质量评分", exact: true }).first().click();
+    await expect(page.getByText("包质量评分")).toBeVisible();
+    await expect(page.getByRole("button", { name: "正式评分", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "试运行", exact: true })).toBeVisible();
+  });
+
   test("language switcher toggles Chinese and English across auth guard and dashboard pages and persists across reload", async ({
     page,
     request,

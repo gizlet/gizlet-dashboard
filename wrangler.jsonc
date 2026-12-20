@@ -35,7 +35,10 @@
   ],
   "images": { "binding": "IMAGES" },
   "queues": {
-    "producers": [{ "binding": "MIRROR", "queue": "gizlet-mirror" }]
+    "producers": [
+      { "binding": "MIRROR", "queue": "gizlet-mirror" },
+      { "binding": "QUALITY", "queue": "gizlet-quality" }
+    ]
   },
   "vars": {
     "DASHBOARD_ORIGIN": "https://dashboard.gizlet.io",

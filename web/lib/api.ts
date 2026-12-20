@@ -90,6 +90,7 @@ export interface SessionInfo {
     featured: boolean;
     releases_read: boolean;
     releases_write: boolean;
+    quality: boolean;
     blog: boolean;
     moderation: boolean;
     dmca_reverse: boolean;

@@ -1,0 +1,160 @@
+# Quality dashboard worker and fixture contract
+POST {{base}}/api/v1/dev/seed
+Content-Type: application/json
+{}
+HTTP 200
+
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{"id":"usr_quality_admin","name":"Quality Admin","email":"quality-admin@gizlet.test","roles":["admin"]}
+HTTP 201
+[Captures]
+quality_cookie: jsonpath "$.cookie"
+
+GET {{base}}/api/v1/quality/jobs
+HTTP 401
+
+GET {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.release.revision" == 1
+jsonpath "$.packages" count == 1
+jsonpath "$.packages[0].file" == "overeaten-arm64.gzl"
+
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":true}
+HTTP 202
+[Captures]
+dry_run_id: jsonpath "$.job.id"
+[Asserts]
+jsonpath "$.job.dry_run" == true
+jsonpath "$.job.source" == "manual"
+jsonpath "$.job.judger_name" == "Firefly"
+jsonpath "$.job.judger_version" == "1.0.0"
+jsonpath "$.delivery" == "sent"
+
+# The package identity is part of the idempotency key for active dry runs.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":true}
+HTTP 202
+[Asserts]
+jsonpath "$.job.id" == "{{dry_run_id}}"
+
+GET {{base}}/api/v1/quality/jobs?q=overeaten-arm64.gzl&status=queued
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.jobs" count >= 1
+jsonpath "$.jobs[0].file" == "overeaten-arm64.gzl"
+jsonpath "$.jobs[0].dry_run" == true
+
+# Formal and dry-run jobs are separate records for one package.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":false}
+HTTP 202
+[Captures]
+formal_id: jsonpath "$.job.id"
+[Asserts]
+jsonpath "$.job.dry_run" == false
+
+# History is scoped to one package and one scoring mode.
+GET {{base}}/api/v1/quality/jobs/{{dry_run_id}}
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.attempts" count == 1
+jsonpath "$.attempts[0].dry_run" == true
+
+GET {{base}}/api/v1/quality/jobs/{{formal_id}}
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.attempts" count == 1
+jsonpath "$.attempts[0].dry_run" == false
+
+GET {{base}}/api/v1/quality/stats
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.coverage.packages" >= 1
+jsonpath "$.cost.jobs" == 0
+
+GET {{base}}/api/v1/audit-logs?action=quality.score_dry_run&target_id={{dry_run_id}}
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs" count >= 1
+
+# Pagination preserves the package filter while advancing the page offset.
+GET {{base}}/api/v1/quality/jobs?q=overeaten-arm64.gzl&limit=1&offset=0
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.limit" == 1
+jsonpath "$.offset" == 0
+jsonpath "$.more" == true
+jsonpath "$.jobs[0].file" == "overeaten-arm64.gzl"
+
+GET {{base}}/api/v1/quality/jobs?q=overeaten-arm64.gzl&limit=1&offset=1
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.limit" == 1
+jsonpath "$.offset" == 1
+jsonpath "$.jobs[0].file" == "overeaten-arm64.gzl"
+
+# Wrong revision is rejected before queue insertion.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":2,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":false}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "revision_changed"
+
+# Cookie-authenticated retries must satisfy the same JSON and Origin policy as scoring.
+POST {{base}}/api/v1/quality/jobs/{{formal_id}}/retry
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+POST {{base}}/api/v1/quality/jobs/{{formal_id}}/retry
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "quality_not_retryable"
+
+# Missing or string-valued decisions never reject an appeal implicitly.
+POST {{base}}/api/v1/quality/appeals/invalid-decision/resolve
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"resolution":"incomplete decision"}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+POST {{base}}/api/v1/quality/appeals/invalid-decision/resolve
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"accepted":"false","resolution":"invalid decision"}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"

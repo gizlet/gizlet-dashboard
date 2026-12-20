@@ -520,3 +520,31 @@ describe("registry atomic security regressions (PGlite)", () => {
     }
   });
 });
+
+it("quality retry returns 409 for a replaced job and keeps dry runs independent", async () => {
+  const pg = await makePgTestDb();
+  try {
+    await pg.pool.query(`INSERT INTO gizlets (repo,owner,name_repo,app_id,name,created_at,updated_at,checked_at)
+      VALUES ('github.com/acme/demo','acme','demo','demo','Demo',now(),now(),now())`);
+    await pg.pool.query(`INSERT INTO releases (repo,tag,version,status,revision,spec_json,mirrored,published_at,updated_at)
+      VALUES ('github.com/acme/demo','v1','1.0.0','ready',1,'{}',true,now(),now())`);
+    await pg.pool.query(`INSERT INTO packages (repo,tag,file,target,tier,entry,size,sha256,object,revision)
+      VALUES ('github.com/acme/demo','v1','demo.gzl','aarch64-unknown-linux-gnu','lite','demo',100,'abc','demo',1)`);
+    await pg.pool.query(`INSERT INTO gizlet_review_jobs(id,repo,tag,revision,file,target,tier,sha256,source,dry_run,status)
+      SELECT sample.id,'github.com/acme/demo','v1',1,'demo.gzl','aarch64-unknown-linux-gnu','lite','abc','manual',sample.trial,sample.status
+      FROM (VALUES ('failed',false,'failed'), ('current',false,'queued'), ('trial',true,'failed')) AS sample(id,trial,status)`);
+    const sent: string[] = [];
+    const env = Object.assign(pg.env, { DASHBOARD_ORIGIN: "https://dashboard.gizlet.io", ADMIN_TOKEN: crypto.randomUUID(), QUALITY: { async send(job: { id: string }) { sent.push(job.id); } } });
+    const retry = (job: string) => app.fetch(new Request(`https://dashboard.gizlet.io/api/v1/quality/jobs/${job}/retry`, {
+      method: 'POST', headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}`, 'Content-Type': 'application/json' }, body: '{}',
+    }), env as unknown as Env, { waitUntil() {}, passThroughOnException() {}, props: {} });
+    const stale = await retry('failed');
+    assert.equal(stale.status, 409);
+    assert.deepEqual(sent, []);
+    assert.equal((await pg.pool.query("SELECT status FROM gizlet_review_jobs WHERE id='failed'")).rows[0].status, 'failed');
+    assert.equal((await retry('trial')).status, 202);
+    assert.deepEqual(sent, ['trial']);
+    assert.equal((await retry('trial')).status, 409);
+    assert.deepEqual(sent, ['trial']);
+  } finally { await pg.close(); }
+});

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, ShieldAlert, ShieldCheck } from "lucide-react";
+import { RefreshCw, ShieldAlert, ShieldCheck, FlaskConical, Play } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { formatRelative } from "@/lib/utils";
@@ -26,6 +26,20 @@ interface ReleaseItem {
   updated_at: string;
 }
 
+interface QualityPackage {
+  file: string;
+  target: string;
+  tier: string;
+  size: number | null;
+  sha256: string | null;
+  revision: number;
+}
+
+interface QualityReleaseResponse {
+  release: { repo: string; tag: string; revision: number; status: string };
+  packages: QualityPackage[];
+}
+
 export function ReleasesPage({ session }: { session: SessionInfo }) {
   const [status, setStatus] = React.useState("");
   const [scan, setScan] = React.useState("");
@@ -35,6 +49,7 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
   const [engine, setEngine] = React.useState("ClamAV");
   const [reportUrl, setReportUrl] = React.useState("");
   const [note, setNote] = React.useState("");
+  const [qualityRelease, setQualityRelease] = React.useState<string | null>(null);
 
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -53,6 +68,30 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
   const { data, isLoading } = useQuery({
     queryKey: ["releases", qs],
     queryFn: () => apiFetch<{ releases: ReleaseItem[] }>(`/api/v1/releases?${qs}`),
+  });
+
+  const quality = useQuery({
+    queryKey: ["quality-release", qualityRelease],
+    queryFn: () => {
+      if (!qualityRelease) throw new Error("release not selected");
+      const [repo, tag] = qualityRelease.split("@@", 2);
+      return apiFetch<QualityReleaseResponse>(`/api/v1/quality/releases/${repo}/${encodeURIComponent(tag)}`);
+    },
+    enabled: Boolean(qualityRelease),
+  });
+
+  const qualityMut = useMutation({
+    mutationFn: ({ release, pkg, dryRun }: { release: ReleaseItem; pkg: QualityPackage; dryRun: boolean }) =>
+      apiFetch<{ job: unknown; delivery: "sent" | "pending" }>(`/api/v1/quality/releases/${release.repo}/${encodeURIComponent(release.tag)}/score`, {
+        method: "POST",
+        body: { file: pkg.file, revision: pkg.revision, sha256: pkg.sha256, dry_run: dryRun },
+      }),
+    onSuccess: (result, input) => {
+      toast(result.delivery === "pending" ? t("releases.quality.dispatchPending") : input.dryRun ? t("releases.quality.dryRunQueued") : t("releases.quality.formalQueued"));
+      void qc.invalidateQueries({ queryKey: ["quality-release"] });
+      void qc.invalidateQueries({ queryKey: ["quality-jobs"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : "Quality score could not be queued", "error"),
   });
 
   const requeueMut = useMutation({
@@ -177,8 +216,11 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
               </Td>
             </tr>
           ) : (
-            (data?.releases ?? []).map((r) => (
-              <tr key={`${r.repo}@${r.tag}`} className="hover:bg-muted/60">
+            (data?.releases ?? []).map((r) => {
+              const qualityKey = `${r.repo}@@${r.tag}`;
+              return (
+              <React.Fragment key={`${r.repo}@${r.tag}`}>
+              <tr className="hover:bg-muted/60">
                 <Td>
                   <div className="font-mono font-medium">{r.repo}</div>
                   <div className="font-mono text-[11px] text-muted-foreground">
@@ -213,6 +255,9 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                 {canWrite && (
                   <Td className="text-right whitespace-nowrap">
                     <div className="inline-flex gap-1.5">
+                      <Button size="sm" variant="outline" onClick={() => setQualityRelease(qualityRelease === qualityKey ? null : qualityKey)}>
+                        <FlaskConical className="h-3 w-3" /> {t("releases.quality.button")}
+                      </Button>
                       <Button size="sm" variant="outline" disabled={requeueMut.isPending} onClick={() => requeueMut.mutate(r)}>
                         <RefreshCw className="h-3 w-3" />
                         {t("releases.btn.requeue")}
@@ -233,7 +278,22 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                   </Td>
                 )}
               </tr>
-            ))
+              {qualityRelease === qualityKey && (
+                <tr>
+                  <Td colSpan={colCount} className="bg-muted/20">
+                    <div className="space-y-3 py-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div><div className="text-xs font-semibold">{t("releases.quality.title")}</div><div className="text-[11px] text-muted-foreground">{t("releases.quality.desc")}</div></div>
+                        {quality.isLoading && <span className="text-[11px] text-muted-foreground">{t("releases.quality.loading")}</span>}
+                      </div>
+                      {(quality.data?.packages ?? []).length === 0 ? <div className="text-xs text-muted-foreground">{t("releases.quality.empty")}</div> : <div className="grid gap-2">{quality.data?.packages.map((pkg) => <div key={pkg.file} className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2"><div className="min-w-0"><div className="truncate font-mono text-xs font-medium">{pkg.file}</div><div className="text-[11px] text-muted-foreground">{pkg.target} · {pkg.tier} · {pkg.size == null ? "size unknown" : `${Math.round(pkg.size / 1024 / 1024)} MiB`} · r{pkg.revision}</div></div>{canWrite && <div className="flex shrink-0 gap-1.5"><Button size="sm" disabled={qualityMut.isPending} onClick={() => qualityMut.mutate({ release: r, pkg, dryRun: false })}><Play className="h-3 w-3" /> {t("releases.quality.formal")}</Button><Button size="sm" variant="outline" disabled={qualityMut.isPending} onClick={() => qualityMut.mutate({ release: r, pkg, dryRun: true })}><FlaskConical className="h-3 w-3" /> {t("releases.quality.dryRun")}</Button></div>}</div>)}</div>}
+                    </div>
+                  </Td>
+                </tr>
+              )}
+              </React.Fragment>
+              );
+            })
           )}
         </tbody>
       </Table>

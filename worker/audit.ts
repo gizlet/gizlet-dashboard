@@ -1,5 +1,5 @@
 import type { ActorType } from "./auth.ts";
-import { asJson, fromMs, pgWrite, queryAll, queryOne, sqlBinder, type PgEnv } from "./lib/pg.ts";
+import { asJson, fromMs, pgWrite, queryAll, queryOne, sqlBinder, type PgExecutor, type PgEnv } from "./lib/pg.ts";
 import type { Role } from "./lib/roles.ts";
 
 export interface AuditActor {
@@ -24,7 +24,9 @@ export interface AuditEntryInput {
     | "featured"
     | "takedown"
     | "note"
-    | "session";
+    | "session"
+    | "quality_job"
+    | "quality_appeal";
   targetId: string;
   before?: unknown;
   after?: unknown;
@@ -62,6 +64,7 @@ export async function writeAudit(
   request: Request,
   actor: AuditActor,
   entry: AuditEntryInput,
+  exec: PgExecutor = pgWrite(env),
 ): Promise<number> {
   const ip =
     request.headers.get("cf-connecting-ip") ??
@@ -69,7 +72,7 @@ export async function writeAudit(
     null;
   const ua = request.headers.get("user-agent")?.slice(0, 300) ?? null;
   const row = await queryOne<{ id: number }>(
-    pgWrite(env),
+    exec,
     `INSERT INTO dashboard.audit_logs
       (created_at, actor_user_id, actor_email, actor_type, actor_roles, action, target_type, target_id, before_json, after_json, reason, ip, user_agent)
      VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12, $13)
