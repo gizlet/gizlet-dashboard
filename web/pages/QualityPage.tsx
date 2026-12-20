@@ -150,16 +150,17 @@ export function QualityPage({ session }: { session: SessionInfo }) {
     queryKey: ["quality-job-detail", expandedJob],
     queryFn: () => apiFetch<{ job: QualityJob; attempts: { status: string; stage: string | null; attempts: number; error: string | null; judger_name: string; judger_version: string; dry_run: boolean; updated_at: string }[] }>(`/api/v1/quality/jobs/${encodeURIComponent(expandedJob ?? "")}`),
     enabled: Boolean(expandedJob),
+    refetchInterval: ({ state }) => ["queued", "running", "retry"].includes(state.data?.job.status ?? "") ? 5000 : false,
   });
 
   const retry = useMutation({
     mutationFn: (id: string) => apiFetch<{ job: QualityJob; delivery: "sent" | "pending" }>(`/api/v1/quality/jobs/${encodeURIComponent(id)}/retry`, { method: "POST", body: {} }),
-    onSuccess: (result) => { toast(result.delivery === "pending" ? t("quality.dispatchPending") : t("quality.retryQueued")); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); },
+    onSuccess: (result) => { toast(result.delivery === "pending" ? t("quality.dispatchPending") : t("quality.retryQueued")); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); void qc.invalidateQueries({ queryKey: ["quality-job-detail"] }); },
     onError: (error) => toast(error instanceof Error ? error.message : t("quality.retryFailed"), "error"),
   });
   const resolve = useMutation({
     mutationFn: ({ id, accepted: value, text }: { id: string; accepted: boolean; text: string }) => apiFetch(`/api/v1/quality/appeals/${encodeURIComponent(id)}/resolve`, { method: "POST", body: { accepted: value, resolution: text } }),
-    onSuccess: () => { toast(t("quality.appealResolved")); setResolveId(null); setResolution(""); void qc.invalidateQueries({ queryKey: ["quality-appeals"] }); },
+    onSuccess: () => { toast(t("quality.appealResolved")); setResolveId(null); setResolution(""); void qc.invalidateQueries({ queryKey: ["quality-appeals"] }); void qc.invalidateQueries({ queryKey: ["quality-job-detail"] }); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); },
     onError: (error) => toast(error instanceof Error ? error.message : t("quality.appealResolveFailed"), "error"),
   });
 
@@ -173,7 +174,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
           <h1 className="text-lg font-bold tracking-tight">{t("quality.title")}</h1>
           <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground">{t("quality.subtitle")}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => { void jobs.refetch(); void stats.refetch(); void appeals.refetch(); void ranking.refetch(); }}>
+        <Button variant="outline" size="sm" onClick={() => { void jobs.refetch(); if (expandedJob) void jobDetail.refetch(); void stats.refetch(); void appeals.refetch(); void ranking.refetch(); }}>
           <RefreshCw className="h-3.5 w-3.5" /> {t("quality.refresh")}
         </Button>
       </div>

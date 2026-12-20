@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { asJson, queryAll, queryOne, sqlBinder } from "../lib/pg.ts";
+import { asJson, queryAll, queryOne, sqlBinder, withTransaction, type PgExecutor } from "../lib/pg.ts";
 import { hostedRef, repoRef } from "../lib/repo.ts";
 
 export const qualityRoutes = new Hono<{ Bindings: Env }>();
@@ -95,7 +95,7 @@ function jobSelect(where: string, order = "j.seq DESC") {
       ORDER BY ${order}`;
 }
 
-async function enqueueQuality(c: Parameters<typeof withStaff>[0], pool: Parameters<Parameters<typeof withStaff>[2]>[1], actor: Parameters<Parameters<typeof withStaff>[2]>[0], input: {
+async function enqueueQuality(pool: PgExecutor, actor: Parameters<Parameters<typeof withStaff>[2]>[0], input: {
   repo: string;
   tag: string;
   file: string;
@@ -110,7 +110,7 @@ async function enqueueQuality(c: Parameters<typeof withStaff>[0], pool: Paramete
   );
   if (!idRow?.id) return null;
   const job = await queryOne<QualityJobRow>(pool, jobSelect("WHERE j.id = $1"), [idRow.id]);
-  if (!job) return null;
+  if (!job) throw new Error("quality job missing in enqueue transaction");
   return job;
 }
 
@@ -118,18 +118,8 @@ async function dispatchQuality(
   c: Parameters<typeof withStaff>[0],
   actor: Parameters<Parameters<typeof withStaff>[2]>[0],
   job: QualityJobRow,
-  input: { action: string; before?: unknown; after?: unknown },
 ): Promise<"sent" | "pending"> {
-  // Record the durable request before attempting delivery. A queued job with this audit row
-  // is recoverable by the main service dispatchQuality sweep if the producer is unavailable.
-  await writeAudit(c.env, c.req.raw, actor, {
-    action: input.action,
-    targetType: "quality_job",
-    targetId: job.id,
-    before: input.before,
-    after: { ...(input.after as Record<string, unknown> | undefined), delivery: "pending" },
-  });
-
+  // The job and audit entry have committed together. The scheduled outbox sweep recovers lost messages.
   let delivery: "sent" | "pending" = "sent";
   try {
     await c.env.QUALITY.send({ id: job.id });
@@ -146,7 +136,7 @@ async function dispatchQuality(
     before: { delivery: "pending" },
     after: { delivery },
     reason: delivery === "pending" ? "dispatch deferred" : null,
-  });
+  }).catch(() => console.warn("quality dispatch outcome audit unavailable"));
   return delivery;
 }
 
@@ -214,19 +204,25 @@ qualityRoutes.post(`/api/v1/quality/releases/${KEY}/:tag/score`, (c) =>
     const file = typeof body?.file === "string" ? body.file.trim().slice(0, 300) : "";
     const revision = Number(body?.revision);
     const sha256 = typeof body?.sha256 === "string" && body.sha256.trim() ? body.sha256.trim().slice(0, 128) : null;
-    const dryRun = body?.dry_run === true;
+    if (typeof body?.dry_run !== "boolean") return apiError(c, 400, "bad_request", "dry_run must be boolean");
+    const dryRun = body.dry_run;
     if (!file || !Number.isInteger(revision) || revision < 1) return apiError(c, 400, "bad_request", "file and integer revision are required");
     const packageRow = await queryOne<{ file: string; revision: number; sha256: string | null }>(pool, "SELECT file, revision, sha256 FROM packages WHERE repo = $1 AND tag = $2 AND file = $3", [r.key, tag, file]);
     if (!packageRow) return apiError(c, 404, "not_found", "package not found");
     if (!packageRow.sha256) return apiError(c, 409, "package_not_ready", "package digest is not yet available");
     if (packageRow.revision !== revision || (sha256 && packageRow.sha256 !== sha256)) return apiError(c, 409, "revision_changed", "package revision or digest changed", { revision: packageRow.revision, sha256: packageRow.sha256 });
-    const job = await enqueueQuality(c, pool, actor, { repo: r.key, tag, file, revision, sha256: packageRow.sha256, dryRun });
-    if (!job) return apiError(c, 409, "quality_not_enqueueable", "an active task exists or this package revision is stale");
-    const delivery = await dispatchQuality(c, actor, job, {
-      action: dryRun ? "quality.score_dry_run" : "quality.score_formal",
-      before: null,
-      after: { repo: r.key, tag, revision, file, dry_run: dryRun, judger_version: job.judger_version },
+    const job = await withTransaction(pool, async (tx) => {
+      const queued = await enqueueQuality(tx, actor, { repo: r.key, tag, file, revision, sha256: packageRow.sha256, dryRun });
+      if (!queued) return null;
+      await writeAudit(c.env, c.req.raw, actor, {
+        action: dryRun ? "quality.score_dry_run" : "quality.score_formal",
+        targetType: "quality_job", targetId: queued.id,
+        after: { repo: r.key, tag, revision, file, dry_run: dryRun, judger_version: queued.judger_version, delivery: "pending" },
+      }, tx);
+      return queued;
     });
+    if (!job) return apiError(c, 409, "quality_not_enqueueable", "this package revision is stale");
+    const delivery = await dispatchQuality(c, actor, job);
     return c.json({ job: serializeJob(job), delivery }, 202, { "cache-control": "no-store" });
   }),
 );
@@ -234,17 +230,23 @@ qualityRoutes.post(`/api/v1/quality/releases/${KEY}/:tag/score`, (c) =>
 qualityRoutes.post("/api/v1/quality/jobs/:id/retry", (c) =>
   withStaff(c, { role: "admin" }, async (actor, pool) => {
     const id = c.req.param("id");
-    const before = await queryOne<QualityJobRow>(pool, "SELECT * FROM public.gizlet_review_jobs WHERE id = $1", [id]);
-    if (!before) return apiError(c, 404, "not_found", "quality job not found");
-    const returned = await queryOne<{ id: string | null }>(pool, "SELECT public.quality_retry($1) AS id", [id]);
-    if (!returned?.id) return apiError(c, 409, "quality_not_retryable", "only failed or retryable jobs can be retried");
-    const row = await queryOne<QualityJobRow>(pool, jobSelect("WHERE j.id = $1"), [returned.id]);
-    if (!row) return apiError(c, 404, "not_found", "quality job disappeared");
-    const delivery = await dispatchQuality(c, actor, row, {
-      action: "quality.retry",
-      before: { status: before.status, attempts: before.attempts },
-      after: { status: row.status, attempts: row.attempts },
+    const row = await withTransaction(pool, async (tx) => {
+      const before = await queryOne<QualityJobRow>(tx, "SELECT * FROM public.gizlet_review_jobs WHERE id = $1 FOR UPDATE", [id]);
+      if (!before) return null;
+      const returned = await queryOne<{ id: string | null }>(tx, "SELECT public.quality_retry($1) AS id", [id]);
+      if (!returned?.id) return false;
+      const queued = await queryOne<QualityJobRow>(tx, jobSelect("WHERE j.id = $1"), [returned.id]);
+      if (!queued) throw new Error("quality job missing in retry transaction");
+      await writeAudit(c.env, c.req.raw, actor, {
+        action: "quality.retry", targetType: "quality_job", targetId: id,
+        before: { status: before.status, attempts: before.attempts },
+        after: { status: queued.status, attempts: queued.attempts, delivery: "pending" },
+      }, tx);
+      return queued;
     });
+    if (row === null) return apiError(c, 404, "not_found", "quality job not found");
+    if (row === false) return apiError(c, 409, "quality_not_retryable", "only failed jobs can be retried");
+    const delivery = await dispatchQuality(c, actor, row);
     return c.json({ job: serializeJob(row), delivery }, 202, { "cache-control": "no-store" });
   }),
 );
@@ -270,17 +272,20 @@ qualityRoutes.post("/api/v1/quality/appeals/:id/resolve", (c) =>
   withStaff(c, { role: "admin" }, async (actor, pool) => {
     const id = c.req.param("id");
     const body = (await c.req.json().catch(() => null)) as { accepted?: unknown; resolution?: unknown } | null;
-    const accepted = body?.accepted === true;
+    if (typeof body?.accepted !== "boolean") return apiError(c, 400, "bad_request", "accepted must be boolean");
+    const accepted = body.accepted;
     const resolution = typeof body?.resolution === "string" ? body.resolution.trim().slice(0, 2000) : "";
     if (!resolution) return apiError(c, 400, "bad_request", "resolution is required");
-    const before = await queryOne<Record<string, unknown>>(pool, "SELECT * FROM public.gizlet_review_appeals WHERE id = $1", [id]);
-    if (!before) return apiError(c, 404, "not_found", "appeal not found");
-    if (before.status !== "open") return apiError(c, 409, "appeal_resolved", "appeal is already resolved");
-    const result = await queryOne<{ resolved: boolean }>(pool, "SELECT public.quality_resolve($1, $2, $3, $4) AS resolved", [id, accepted, resolution, actor.userId ?? actor.actorType]);
-    if (!result?.resolved) return apiError(c, 409, "appeal_conflict", "appeal changed while resolving");
-    const after = await queryOne<Record<string, unknown>>(pool, "SELECT * FROM public.gizlet_review_appeals WHERE id = $1", [id]);
-    await writeAudit(c.env, c.req.raw, actor, { action: accepted ? "quality.appeal.accept" : "quality.appeal.reject", targetType: "quality_appeal", targetId: id, before: { status: before.status }, after: { status: after?.status, resolution } });
-    return c.json({ appeal: after ? { ...after, created_at: iso(after.created_at as Date | string), resolved_at: iso(after.resolved_at as Date | string | null) } : null }, 200, { "cache-control": "no-store" });
+    return withTransaction(pool, async (tx) => {
+      const before = await queryOne<Record<string, unknown>>(tx, "SELECT * FROM public.gizlet_review_appeals WHERE id = $1 FOR UPDATE", [id]);
+      if (!before) return apiError(c, 404, "not_found", "appeal not found");
+      if (before.status !== "open") return apiError(c, 409, "appeal_resolved", "appeal is already resolved");
+      const result = await queryOne<{ resolved: boolean }>(tx, "SELECT public.quality_resolve($1, $2, $3, $4) AS resolved", [id, accepted, resolution, actor.userId ?? actor.actorType]);
+      if (!result?.resolved) return apiError(c, 409, "appeal_conflict", "appeal changed while resolving");
+      const after = await queryOne<Record<string, unknown>>(tx, "SELECT * FROM public.gizlet_review_appeals WHERE id = $1", [id]);
+      await writeAudit(c.env, c.req.raw, actor, { action: accepted ? "quality.appeal.accept" : "quality.appeal.reject", targetType: "quality_appeal", targetId: id, before: { status: before.status }, after: { status: after?.status, resolution } }, tx);
+      return c.json({ appeal: after ? { ...after, created_at: iso(after.created_at as Date | string), resolved_at: iso(after.resolved_at as Date | string | null) } : null }, 200, { "cache-control": "no-store" });
+    });
   }),
 );
 

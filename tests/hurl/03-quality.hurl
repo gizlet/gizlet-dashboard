@@ -139,3 +139,22 @@ Content-Type: application/json
 HTTP 409
 [Asserts]
 jsonpath "$.error.code" == "quality_not_retryable"
+
+# Missing or string-valued decisions never reject an appeal implicitly.
+POST {{base}}/api/v1/quality/appeals/invalid-decision/resolve
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"resolution":"incomplete decision"}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+POST {{base}}/api/v1/quality/appeals/invalid-decision/resolve
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"accepted":"false","resolution":"invalid decision"}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
