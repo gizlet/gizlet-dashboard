@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { asJson, queryAll, queryOne, sqlBinder, withTransaction, type PgExecutor } from "../lib/pg.ts";
+import { asJson, isPgCode, queryAll, queryOne, sqlBinder, withTransaction, type PgExecutor } from "../lib/pg.ts";
 import { hostedRef, repoRef } from "../lib/repo.ts";
 
 export const qualityRoutes = new Hono<{ Bindings: Env }>();
@@ -233,6 +233,12 @@ qualityRoutes.post("/api/v1/quality/jobs/:id/retry", (c) =>
     const row = await withTransaction(pool, async (tx) => {
       const before = await queryOne<QualityJobRow>(tx, "SELECT * FROM public.gizlet_review_jobs WHERE id = $1 FOR UPDATE", [id]);
       if (!before) return null;
+      if (before.status !== "failed") return false;
+      const replacement = await queryOne(tx, `SELECT 1 FROM public.gizlet_review_jobs
+        WHERE (repo, tag, revision, file, dry_run) = ($1, $2, $3, $4, $5)
+          AND (seq > $6 OR status IN ('queued','running','retry')) LIMIT 1`,
+        [before.repo, before.tag, before.revision, before.file, before.dry_run, before.seq]);
+      if (replacement) return false;
       const returned = await queryOne<{ id: string | null }>(tx, "SELECT public.quality_retry($1) AS id", [id]);
       if (!returned?.id) return false;
       const queued = await queryOne<QualityJobRow>(tx, jobSelect("WHERE j.id = $1"), [returned.id]);
@@ -243,9 +249,14 @@ qualityRoutes.post("/api/v1/quality/jobs/:id/retry", (c) =>
         after: { status: queued.status, attempts: queued.attempts, delivery: "pending" },
       }, tx);
       return queued;
+    }).catch((error: unknown) => {
+      // A concurrent replacement can win after the check. The transaction has rolled back.
+      const constraint = (error as { constraint?: string } | null)?.constraint;
+      if (isPgCode(error, "23505") && (constraint === "quality_one_active" || constraint === "quality_fixture_one_active")) return false as const;
+      throw error;
     });
     if (row === null) return apiError(c, 404, "not_found", "quality job not found");
-    if (row === false) return apiError(c, 409, "quality_not_retryable", "only failed jobs can be retried");
+    if (row === false) return apiError(c, 409, "quality_not_retryable", "only the latest failed job for this package and mode can be retried");
     const delivery = await dispatchQuality(c, actor, row);
     return c.json({ job: serializeJob(row), delivery }, 202, { "cache-control": "no-store" });
   }),
