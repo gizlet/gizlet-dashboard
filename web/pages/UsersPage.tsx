@@ -35,6 +35,7 @@ interface UserItem {
   x_login: string | null;
   discord_username: string | null;
   link_min_length: number;
+  app_package_limit_mib: number;
   roles: Role[];
   db_roles: Role[];
   is_bootstrap_admin: boolean;
@@ -95,6 +96,7 @@ export function UsersPage({ session }: { session: SessionInfo }) {
   const [tab, setTab] = React.useState<"users" | "fame">("users");
   const [q, setQ] = React.useState("");
   const [minLenDrafts, setMinLenDrafts] = React.useState<Record<string, string>>({});
+  const [packageLimitDrafts, setPackageLimitDrafts] = React.useState<Record<string, string>>({});
   const [pendingAdminChange, setPendingAdminChange] = React.useState<{ user: UserItem; grant: boolean } | null>(null);
   const canManageAdmins = session.abilities.manage_admins;
 
@@ -169,6 +171,19 @@ export function UsersPage({ session }: { session: SessionInfo }) {
       void qc.invalidateQueries({ queryKey: ["users"] });
     },
     onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.minLenFailed"), "error"),
+  });
+
+  const packageLimitMut = useMutation({
+    mutationFn: ({ userId, limitMib }: { userId: string; limitMib: number }) =>
+      apiFetch(`/api/v1/users/${encodeURIComponent(userId)}/app-package-limit`, {
+        method: "PUT",
+        body: { limit_mib: limitMib },
+      }),
+    onSuccess: (_res, vars) => {
+      toast(t("users.toast.packageLimitUpdated", { n: vars.limitMib }));
+      void qc.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : t("users.toast.packageLimitFailed"), "error"),
   });
 
   const scheduleMut = useMutation({
@@ -323,6 +338,7 @@ export function UsersPage({ session }: { session: SessionInfo }) {
                 <Th>{t("common.user")}</Th>
                 <Th>{t("users.col.resources")}</Th>
                 <Th>{t("users.col.linkMinLen")}</Th>
+                <Th>{t("users.col.packageLimit")}</Th>
                 <Th>{t("users.col.editor")}</Th>
                 <Th>{t("users.col.curator")}</Th>
                 <Th>{t("users.col.admin")}</Th>
@@ -332,13 +348,13 @@ export function UsersPage({ session }: { session: SessionInfo }) {
             <tbody>
               {loadingUsers ? (
                 <tr>
-                  <Td colSpan={7} className="py-8 text-center text-muted-foreground">
+                  <Td colSpan={8} className="py-8 text-center text-muted-foreground">
                     {t("users.loading")}
                   </Td>
                 </tr>
               ) : (usersData?.users ?? []).length === 0 ? (
                 <tr>
-                  <Td colSpan={7} className="py-8 text-center text-muted-foreground">
+                  <Td colSpan={8} className="py-8 text-center text-muted-foreground">
                     {t("users.empty")}
                   </Td>
                 </tr>
@@ -349,6 +365,7 @@ export function UsersPage({ session }: { session: SessionInfo }) {
                   const isCurator = u.roles.includes("curator");
                   const isSelfAdmin = isAdmin && session.user?.id === u.id;
                   const minLenVal = minLenDrafts[u.id] ?? String(u.link_min_length);
+                  const packageLimitVal = packageLimitDrafts[u.id] ?? String(u.app_package_limit_mib);
                   return (
                     <tr key={u.id} className="hover:bg-muted/40">
                       <Td>
@@ -383,6 +400,28 @@ export function UsersPage({ session }: { session: SessionInfo }) {
                             disabled={minLenMut.isPending}
                             onClick={() =>
                               minLenMut.mutate({ userId: u.id, minLength: Number.parseInt(minLenVal, 10) || 6 })
+                            }
+                          >
+                            {t("common.set")}
+                          </Button>
+                        </div>
+                      </Td>
+                      <Td>
+                        <div className="flex items-center gap-1.5">
+                          <Input
+                            type="number"
+                            min={1}
+                            max={65536}
+                            value={packageLimitVal}
+                            onChange={(e) => setPackageLimitDrafts((prev) => ({ ...prev, [u.id]: e.target.value }))}
+                            className="w-20 font-mono"
+                          />
+                          <Button
+                            variant="outline"
+                            className="shrink-0"
+                            disabled={packageLimitMut.isPending}
+                            onClick={() =>
+                              packageLimitMut.mutate({ userId: u.id, limitMib: Number.parseInt(packageLimitVal, 10) || 100 })
                             }
                           >
                             {t("common.set")}

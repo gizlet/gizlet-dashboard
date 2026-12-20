@@ -580,6 +580,21 @@ HTTP 200
 [Asserts]
 jsonpath "$.link_min_length" == 3
 
+PUT {{base}}/api/v1/users/usr_editor/app-package-limit
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"limit_mib":1024}
+HTTP 200
+[Asserts]
+jsonpath "$.app_package_limit_mib" == 1024
+
+GET {{base}}/api/v1/users?q=editor
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.users[0].app_package_limit_mib" == 1024
+
 GET {{base}}/api/v1/fame/seasons
 Cookie: {{admin_cookie}}
 HTTP 200
