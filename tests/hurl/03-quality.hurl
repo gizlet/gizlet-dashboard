@@ -62,8 +62,25 @@ Origin: {{origin}}
 Content-Type: application/json
 {"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":false}
 HTTP 202
+[Captures]
+formal_id: jsonpath "$.job.id"
 [Asserts]
 jsonpath "$.job.dry_run" == false
+
+# History is scoped to one package and one scoring mode.
+GET {{base}}/api/v1/quality/jobs/{{dry_run_id}}
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.attempts" count == 1
+jsonpath "$.attempts[0].dry_run" == true
+
+GET {{base}}/api/v1/quality/jobs/{{formal_id}}
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.attempts" count == 1
+jsonpath "$.attempts[0].dry_run" == false
 
 GET {{base}}/api/v1/quality/stats
 Cookie: {{quality_cookie}}

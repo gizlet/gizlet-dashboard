@@ -180,8 +180,8 @@ qualityRoutes.get("/api/v1/quality/jobs/:id", (c) =>
     if (!row) return apiError(c, 404, "not_found", "quality job not found");
     const attempts = await queryAll<{ status: string; stage: string | null; attempts: number; error: string | null; judger_name: string; judger_version: string; dry_run: boolean; updated_at: Date | string }>(
       pool,
-      "SELECT status, stage, attempts, error, judger_name, judger_version, dry_run, updated_at FROM public.gizlet_review_jobs WHERE id = $1 OR (repo, tag, revision, file) = ($2, $3, $4, $5) ORDER BY seq DESC LIMIT 25",
-      [row.id, row.repo, row.tag, row.revision, row.file],
+      "SELECT status, stage, attempts, error, judger_name, judger_version, dry_run, updated_at FROM public.gizlet_review_jobs WHERE (repo, tag, revision, file, dry_run, sha256) = ($1, $2, $3, $4, $5, $6) ORDER BY seq DESC LIMIT 25",
+      [row.repo, row.tag, row.revision, row.file, row.dry_run, row.sha256],
     );
     return c.json({ job: serializeJob(row), attempts: attempts.map((a) => ({ ...a, updated_at: iso(a.updated_at) })) }, 200, { "cache-control": "no-store" });
   }),
@@ -197,8 +197,8 @@ qualityRoutes.get(`/api/v1/quality/releases/${KEY}/:tag`, (c) =>
     const packages = await queryAll<{ file: string; target: string; tier: string; size: number | null; sha256: string | null; revision: number }>(
       pool,
       `SELECT p.file, p.target, p.tier, p.size, p.sha256, p.revision
-         FROM packages p WHERE p.repo = $1 AND p.tag = $2 AND p.file LIKE '%.gzl' AND p.object IS NOT NULL ORDER BY p.file ASC`,
-      [r.key, tag],
+         FROM packages p WHERE p.repo = $1 AND p.tag = $2 AND p.revision = $3 AND p.file LIKE '%.gzl' AND p.object IS NOT NULL AND p.sha256 IS NOT NULL ORDER BY p.file ASC`,
+      [r.key, tag, release.revision],
     );
     const jobs = await queryAll<QualityJobRow>(pool, jobSelect("WHERE j.repo = $1 AND j.tag = $2 AND j.revision = $3", "j.seq DESC"), [r.key, tag, release.revision]);
     return c.json({ release, packages, jobs: jobs.map(serializeJob) }, 200, { "cache-control": "no-store" });
@@ -218,6 +218,7 @@ qualityRoutes.post(`/api/v1/quality/releases/${KEY}/:tag/score`, (c) =>
     if (!file || !Number.isInteger(revision) || revision < 1) return apiError(c, 400, "bad_request", "file and integer revision are required");
     const packageRow = await queryOne<{ file: string; revision: number; sha256: string | null }>(pool, "SELECT file, revision, sha256 FROM packages WHERE repo = $1 AND tag = $2 AND file = $3", [r.key, tag, file]);
     if (!packageRow) return apiError(c, 404, "not_found", "package not found");
+    if (!packageRow.sha256) return apiError(c, 409, "package_not_ready", "package digest is not yet available");
     if (packageRow.revision !== revision || (sha256 && packageRow.sha256 !== sha256)) return apiError(c, 409, "revision_changed", "package revision or digest changed", { revision: packageRow.revision, sha256: packageRow.sha256 });
     const job = await enqueueQuality(c, pool, actor, { repo: r.key, tag, file, revision, sha256: packageRow.sha256, dryRun });
     if (!job) return apiError(c, 409, "quality_not_enqueueable", "an active task exists or this package revision is stale");
