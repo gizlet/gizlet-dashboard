@@ -446,8 +446,7 @@ gizletRoutes.get("/api/v1/featured", (c) =>
            FROM gizlets g
           WHERE g.hero
             AND g.kind <> 'runtime'
-          ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC
-          LIMIT 200`,
+          ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC`,
         [now],
       ),
     ]);
