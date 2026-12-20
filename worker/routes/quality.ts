@@ -232,7 +232,7 @@ qualityRoutes.post(`/api/v1/quality/releases/${KEY}/:tag/score`, (c) =>
 );
 
 qualityRoutes.post("/api/v1/quality/jobs/:id/retry", (c) =>
-  withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor, pool) => {
+  withStaff(c, { role: "admin" }, async (actor, pool) => {
     const id = c.req.param("id");
     const before = await queryOne<QualityJobRow>(pool, "SELECT * FROM public.gizlet_review_jobs WHERE id = $1", [id]);
     if (!before) return apiError(c, 404, "not_found", "quality job not found");

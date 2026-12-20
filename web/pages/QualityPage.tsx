@@ -153,7 +153,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
   });
 
   const retry = useMutation({
-    mutationFn: (id: string) => apiFetch<{ job: QualityJob; delivery: "sent" | "pending" }>(`/api/v1/quality/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+    mutationFn: (id: string) => apiFetch<{ job: QualityJob; delivery: "sent" | "pending" }>(`/api/v1/quality/jobs/${encodeURIComponent(id)}/retry`, { method: "POST", body: {} }),
     onSuccess: (result) => { toast(result.delivery === "pending" ? t("quality.dispatchPending") : t("quality.retryQueued")); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); },
     onError: (error) => toast(error instanceof Error ? error.message : t("quality.retryFailed"), "error"),
   });

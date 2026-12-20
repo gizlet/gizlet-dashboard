@@ -122,3 +122,20 @@ Content-Type: application/json
 HTTP 409
 [Asserts]
 jsonpath "$.error.code" == "revision_changed"
+
+# Cookie-authenticated retries must satisfy the same JSON and Origin policy as scoring.
+POST {{base}}/api/v1/quality/jobs/{{formal_id}}/retry
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+POST {{base}}/api/v1/quality/jobs/{{formal_id}}/retry
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "quality_not_retryable"
