@@ -415,6 +415,29 @@ describe("registry atomic security regressions (PGlite)", () => {
     }
   });
 
+  it("shows curators every Hero in Fame order, including those beyond 200", async () => {
+    const pg = await makePgTestDb();
+    try {
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, latest_tag, version, visibility, hero, flame, created_at, updated_at, checked_at)
+         SELECT 'github.com/acme/card-' || n, 'acme', 'card-' || n, 'dev.acme.card-' || n, 'Card ' || n,
+                'app', 'game', 'v1.0.0', '1.0.0', 'listed', true, n, now(), now(), now()
+           FROM generate_series(1, 201) AS n`,
+      );
+      const env = Object.assign(pg.env, { ADMIN_TOKEN: crypto.randomUUID() });
+      const response = await app.fetch(new Request("https://dashboard.gizlet.io/api/v1/featured", {
+        headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}` },
+      }), env as unknown as Env, { waitUntil() {}, passThroughOnException() {}, props: {} });
+      assert.equal(response.status, 200);
+      const { hero } = await response.json() as { hero: { repo: string }[] };
+      assert.equal(hero.length, 201);
+      assert.equal(hero[0]?.repo, "github.com/acme/card-201");
+      assert.equal(hero.at(-1)?.repo, "github.com/acme/card-1");
+    } finally {
+      await pg.close();
+    }
+  });
+
   it("setGizletHero toggles hero atomically without touching awesome, marks, score, or fame", async () => {
     const pg = await makePgTestDb();
     try {
