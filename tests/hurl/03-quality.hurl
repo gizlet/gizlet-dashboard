@@ -35,6 +35,7 @@ jsonpath "$.job.dry_run" == true
 jsonpath "$.job.source" == "manual"
 jsonpath "$.job.judger_name" == "Firefly"
 jsonpath "$.job.judger_version" == "1.0.0"
+jsonpath "$.delivery" == "sent"
 
 # The package identity is part of the idempotency key for active dry runs.
 POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
@@ -70,6 +71,30 @@ HTTP 200
 [Asserts]
 jsonpath "$.coverage.packages" >= 1
 jsonpath "$.cost.jobs" == 0
+
+GET {{base}}/api/v1/audit-logs?action=quality.score_dry_run&target_id={{dry_run_id}}
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs" count >= 1
+
+# Pagination preserves the package filter while advancing the page offset.
+GET {{base}}/api/v1/quality/jobs?q=overeaten-arm64.gzl&limit=1&offset=0
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.limit" == 1
+jsonpath "$.offset" == 0
+jsonpath "$.more" == true
+jsonpath "$.jobs[0].file" == "overeaten-arm64.gzl"
+
+GET {{base}}/api/v1/quality/jobs?q=overeaten-arm64.gzl&limit=1&offset=1
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.limit" == 1
+jsonpath "$.offset" == 1
+jsonpath "$.jobs[0].file" == "overeaten-arm64.gzl"
 
 # Wrong revision is rejected before queue insertion.
 POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score

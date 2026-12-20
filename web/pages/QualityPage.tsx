@@ -110,6 +110,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
   const [resolution, setResolution] = React.useState("");
   const [accepted, setAccepted] = React.useState(true);
   const [expandedJob, setExpandedJob] = React.useState<string | null>(null);
+  const [page, setPage] = React.useState(0);
   const canWrite = session.abilities.releases_write;
 
   const query = React.useMemo(() => {
@@ -121,9 +122,20 @@ export function QualityPage({ session }: { session: SessionInfo }) {
     return params.toString();
   }, [q, status, source, judger]);
 
+  React.useEffect(() => {
+    setPage(0);
+  }, [q, status, source, judger]);
+
+  const jobsQuery = React.useMemo(() => {
+    const params = new URLSearchParams(query);
+    params.set("limit", "25");
+    params.set("offset", String(page * 25));
+    return params.toString();
+  }, [query, page]);
+
   const jobs = useQuery({
-    queryKey: ["quality-jobs", query],
-    queryFn: () => apiFetch<{ jobs: QualityJob[]; more: boolean }>(`/api/v1/quality/jobs?${query}`),
+    queryKey: ["quality-jobs", jobsQuery],
+    queryFn: () => apiFetch<{ jobs: QualityJob[]; more: boolean; limit: number; offset: number; next_offset: number | null; previous_offset: number | null }>(`/api/v1/quality/jobs?${jobsQuery}`),
     refetchInterval: (data) => data.state.data?.jobs.some((job) => ["queued", "running", "retry"].includes(job.status)) ? 5000 : false,
   });
   const stats = useQuery({ queryKey: ["quality-stats"], queryFn: () => apiFetch<Stats>("/api/v1/quality/stats"), refetchInterval: 30_000 });
@@ -141,8 +153,8 @@ export function QualityPage({ session }: { session: SessionInfo }) {
   });
 
   const retry = useMutation({
-    mutationFn: (id: string) => apiFetch<{ job: QualityJob }>(`/api/v1/quality/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
-    onSuccess: () => { toast(t("quality.retryQueued")); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); },
+    mutationFn: (id: string) => apiFetch<{ job: QualityJob; delivery: "sent" | "pending" }>(`/api/v1/quality/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+    onSuccess: (result) => { toast(result.delivery === "pending" ? t("quality.dispatchPending") : t("quality.retryQueued")); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); },
     onError: (error) => toast(error instanceof Error ? error.message : t("quality.retryFailed"), "error"),
   });
   const resolve = useMutation({
@@ -199,11 +211,29 @@ export function QualityPage({ session }: { session: SessionInfo }) {
                   <Td className="whitespace-nowrap text-[11px] text-muted-foreground">{formatRelative(job.updated_at, "en")}</Td>
                   <Td className="text-right">{canWrite && job.status === "failed" && <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(job.id)}><RotateCcw className="h-3 w-3" /> {t("quality.retry")}</Button>}</Td>
                 </tr>
-                {expandedJob === job.id && <tr><Td colSpan={7} className="bg-muted/20"><div className="space-y-2"><div className="text-[11px] font-semibold">{t("quality.attemptHistory")}</div>{jobDetail.isLoading ? <div className="text-[11px] text-muted-foreground">{t("quality.loadingHistory")}</div> : (jobDetail.data?.attempts ?? []).map((attempt, index) => <div key={`${attempt.updated_at}-${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"><Badge variant={statusTone[attempt.status]}>{stateLabel(attempt.status, t)}</Badge><span>{attempt.stage ?? "—"}</span><span>attempt {attempt.attempts}</span><span>{attempt.judger_name} {attempt.judger_version}{attempt.dry_run ? " · dry run" : ""}</span><span className="text-muted-foreground">{formatRelative(attempt.updated_at, "en")}</span>{attempt.error && <span className="text-destructive">{attempt.error}</span>}</div>)}</div></Td></tr>}
+                {expandedJob === job.id && (() => {
+                  const detailJob = jobDetail.data?.job ?? job;
+                  const findings = detailJob.review?.findings ?? [];
+                  return <tr><Td colSpan={7} className="bg-muted/20"><div className="space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div><div className="text-[11px] font-semibold">{t("quality.resultSummary")}</div><div className="mt-1 text-xs text-muted-foreground">{detailJob.review?.summary ?? "—"}</div></div>
+                      <div className="flex items-center gap-1.5"><Badge variant={detailJob.dry_run ? "warning" : "outline"}>{detailJob.dry_run ? t("quality.dryRun") : t("quality.formal")}</Badge><span className="font-mono text-[11px] text-muted-foreground">{detailJob.judger_name} {detailJob.judger_version}</span></div>
+                    </div>
+                    <div><div className="mb-2 text-[11px] font-semibold">{t("quality.findings")}</div>{findings.length === 0 ? <div className="text-[11px] text-muted-foreground">{t("quality.noFindings")}</div> : <div className="grid gap-2">{findings.map((finding, index) => <div key={`${finding.rule ?? "finding"}-${index}`} className="rounded-md border border-border bg-background p-3 text-[11px]"><div className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="font-mono font-semibold">{t("quality.findingRule")}: {finding.rule ?? "—"}</span><span>{t("quality.findingSeverity")}: {finding.severity ?? "—"}</span><span className="font-mono">{t("quality.findingDeduction")}: {finding.deduction ?? 0}</span></div><div className="mt-2 grid gap-1.5 sm:grid-cols-2"><div><span className="font-semibold">{t("quality.findingEvidence")}</span><p className="mt-0.5 whitespace-pre-wrap text-muted-foreground">{finding.evidence ?? "—"}</p></div><div><span className="font-semibold">{t("quality.findingFix")}</span><p className="mt-0.5 whitespace-pre-wrap text-muted-foreground">{finding.fix ?? "—"}</p></div></div></div>)}</div>}</div>
+                    <div><div className="mb-2 text-[11px] font-semibold">{t("quality.attemptHistory")}</div>{jobDetail.isLoading ? <div className="text-[11px] text-muted-foreground">{t("quality.loadingHistory")}</div> : (jobDetail.data?.attempts ?? []).map((attempt, index) => <div key={`${attempt.updated_at}-${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"><Badge variant={statusTone[attempt.status]}>{stateLabel(attempt.status, t)}</Badge><span>{attempt.stage ?? "—"}</span><span>attempt {attempt.attempts}</span><span>{attempt.judger_name} {attempt.judger_version}{attempt.dry_run ? ` · ${t("quality.dryRun")}` : ""}</span><span className="text-muted-foreground">{formatRelative(attempt.updated_at, "en")}</span>{attempt.error && <span className="text-destructive">{attempt.error}</span>}</div>)}</div>
+                  </div></Td></tr>;
+                })()}
                 </React.Fragment>
               ))}
             </tbody>
           </Table>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>{t("quality.page", { page: page + 1 })}</span>
+            <div className="flex gap-1.5">
+              <Button size="sm" variant="outline" disabled={page === 0 || jobs.isFetching} onClick={() => setPage((value) => Math.max(0, value - 1))}>{t("common.previous")}</Button>
+              <Button size="sm" variant="outline" disabled={!jobs.data?.more || jobs.isFetching} onClick={() => setPage((value) => value + 1)}>{t("common.next")}</Button>
+            </div>
+          </div>
         </CardContent>
       </Card>
 

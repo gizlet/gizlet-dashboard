@@ -82,12 +82,12 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
 
   const qualityMut = useMutation({
     mutationFn: ({ release, pkg, dryRun }: { release: ReleaseItem; pkg: QualityPackage; dryRun: boolean }) =>
-      apiFetch(`/api/v1/quality/releases/${release.repo}/${encodeURIComponent(release.tag)}/score`, {
+      apiFetch<{ job: unknown; delivery: "sent" | "pending" }>(`/api/v1/quality/releases/${release.repo}/${encodeURIComponent(release.tag)}/score`, {
         method: "POST",
         body: { file: pkg.file, revision: pkg.revision, sha256: pkg.sha256, dry_run: dryRun },
       }),
-    onSuccess: (_result, input) => {
-      toast(input.dryRun ? "Dry run queued" : "Formal quality score queued");
+    onSuccess: (result, input) => {
+      toast(result.delivery === "pending" ? t("releases.quality.dispatchPending") : input.dryRun ? t("releases.quality.dryRunQueued") : t("releases.quality.formalQueued"));
       void qc.invalidateQueries({ queryKey: ["quality-release"] });
       void qc.invalidateQueries({ queryKey: ["quality-jobs"] });
     },

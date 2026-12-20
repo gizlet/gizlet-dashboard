@@ -111,8 +111,43 @@ async function enqueueQuality(c: Parameters<typeof withStaff>[0], pool: Paramete
   if (!idRow?.id) return null;
   const job = await queryOne<QualityJobRow>(pool, jobSelect("WHERE j.id = $1"), [idRow.id]);
   if (!job) return null;
-  await c.env.QUALITY.send({ id: job.id });
   return job;
+}
+
+async function dispatchQuality(
+  c: Parameters<typeof withStaff>[0],
+  actor: Parameters<Parameters<typeof withStaff>[2]>[0],
+  job: QualityJobRow,
+  input: { action: string; before?: unknown; after?: unknown },
+): Promise<"sent" | "pending"> {
+  // Record the durable request before attempting delivery. A queued job with this audit row
+  // is recoverable by the main service dispatchQuality sweep if the producer is unavailable.
+  await writeAudit(c.env, c.req.raw, actor, {
+    action: input.action,
+    targetType: "quality_job",
+    targetId: job.id,
+    before: input.before,
+    after: { ...(input.after as Record<string, unknown> | undefined), delivery: "pending" },
+  });
+
+  let delivery: "sent" | "pending" = "sent";
+  try {
+    await c.env.QUALITY.send({ id: job.id });
+  } catch {
+    delivery = "pending";
+    console.warn("quality queue delivery deferred to dispatchQuality sweep");
+  }
+
+  // Keep the delivery outcome auditable without exposing provider or transport details.
+  await writeAudit(c.env, c.req.raw, actor, {
+    action: "quality.dispatch",
+    targetType: "quality_job",
+    targetId: job.id,
+    before: { delivery: "pending" },
+    after: { delivery },
+    reason: delivery === "pending" ? "dispatch deferred" : null,
+  });
+  return delivery;
 }
 
 qualityRoutes.get("/api/v1/quality/jobs", (c) =>
@@ -135,7 +170,7 @@ qualityRoutes.get("/api/v1/quality/jobs", (c) =>
     const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const rows = await queryAll<QualityJobRow>(pool, `${jobSelect(filter)} LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`, params);
     const more = rows.length > limit;
-    return c.json({ jobs: rows.slice(0, limit).map(serializeJob), more }, 200, { "cache-control": "no-store" });
+    return c.json({ jobs: rows.slice(0, limit).map(serializeJob), more, limit, offset, next_offset: more ? offset + limit : null, previous_offset: offset > 0 ? Math.max(0, offset - limit) : null }, 200, { "cache-control": "no-store" });
   }),
 );
 
@@ -186,14 +221,12 @@ qualityRoutes.post(`/api/v1/quality/releases/${KEY}/:tag/score`, (c) =>
     if (packageRow.revision !== revision || (sha256 && packageRow.sha256 !== sha256)) return apiError(c, 409, "revision_changed", "package revision or digest changed", { revision: packageRow.revision, sha256: packageRow.sha256 });
     const job = await enqueueQuality(c, pool, actor, { repo: r.key, tag, file, revision, sha256: packageRow.sha256, dryRun });
     if (!job) return apiError(c, 409, "quality_not_enqueueable", "an active task exists or this package revision is stale");
-    await writeAudit(c.env, c.req.raw, actor, {
+    const delivery = await dispatchQuality(c, actor, job, {
       action: dryRun ? "quality.score_dry_run" : "quality.score_formal",
-      targetType: "quality_job",
-      targetId: job.id,
       before: null,
       after: { repo: r.key, tag, revision, file, dry_run: dryRun, judger_version: job.judger_version },
     });
-    return c.json({ job: serializeJob(job) }, 202, { "cache-control": "no-store" });
+    return c.json({ job: serializeJob(job), delivery }, 202, { "cache-control": "no-store" });
   }),
 );
 
@@ -206,9 +239,12 @@ qualityRoutes.post("/api/v1/quality/jobs/:id/retry", (c) =>
     if (!returned?.id) return apiError(c, 409, "quality_not_retryable", "only failed or retryable jobs can be retried");
     const row = await queryOne<QualityJobRow>(pool, jobSelect("WHERE j.id = $1"), [returned.id]);
     if (!row) return apiError(c, 404, "not_found", "quality job disappeared");
-    await c.env.QUALITY.send({ id: row.id });
-    await writeAudit(c.env, c.req.raw, actor, { action: "quality.retry", targetType: "quality_job", targetId: row.id, before: { status: before.status, attempts: before.attempts }, after: { status: row.status, attempts: row.attempts } });
-    return c.json({ job: serializeJob(row) }, 202, { "cache-control": "no-store" });
+    const delivery = await dispatchQuality(c, actor, row, {
+      action: "quality.retry",
+      before: { status: before.status, attempts: before.attempts },
+      after: { status: row.status, attempts: row.attempts },
+    });
+    return c.json({ job: serializeJob(row), delivery }, 202, { "cache-control": "no-store" });
   }),
 );
 
