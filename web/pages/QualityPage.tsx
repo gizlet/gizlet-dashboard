@@ -1,0 +1,240 @@
+import * as React from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { BarChart3, CircleAlert, Clock3, RefreshCw, RotateCcw, Scale, ShieldCheck, Sparkles } from "lucide-react";
+import { apiFetch, type SessionInfo } from "@/lib/api";
+import { useI18n } from "@/lib/i18n";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input, NativeSelect, Textarea } from "@/components/ui/input";
+import { Table, Td, Th } from "@/components/ui/primitives";
+import { useToast } from "@/components/ui/toast";
+import { formatRelative } from "@/lib/utils";
+
+interface QualityFinding {
+  rule?: string;
+  severity?: string;
+  deduction?: number;
+  evidence?: string;
+  fix?: string;
+}
+
+export interface QualityJob {
+  id: string;
+  seq: number;
+  repo: string;
+  tag: string;
+  revision: number;
+  file: string;
+  target: string;
+  tier: string;
+  source: string;
+  actor: string | null;
+  dry_run: boolean;
+  judger_name: string;
+  judger_version: string;
+  status: string;
+  stage: string | null;
+  attempts: number;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+  neurons: number | null;
+  review: { score: number | null; grade: string | null; summary: string | null; findings: QualityFinding[]; created_at: string | null } | null;
+}
+
+interface Stats {
+  coverage: { packages: number; assessed: number; complete: number; queued: number };
+  distribution: { bucket: string; count: number }[];
+  common_issues: { rule: string; count: number }[];
+  cost: { neurons: number; jobs: number; dry_run_neurons?: number; formal_neurons?: number; estimate?: boolean };
+}
+
+interface Appeal {
+  id: string;
+  job_id: string;
+  repo: string;
+  tag: string;
+  file: string;
+  rule: string;
+  message: string;
+  status: "open" | "accepted" | "rejected";
+  resolution: string | null;
+  score: number | null;
+  judger_version: string;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+interface RankRow {
+  repo: string;
+  name: string | null;
+  base_rank_score: number | null;
+  quality_score: number | null;
+  status: string | null;
+  factor: number;
+  effective_rank_score: number;
+}
+
+const statusTone: Record<string, "success" | "warning" | "destructive" | undefined> = {
+  complete: "success",
+  queued: "warning",
+  running: "warning",
+  retry: "warning",
+  failed: "destructive",
+  stale: "destructive",
+};
+
+function stateLabel(status: string, t: (key: any, vars?: Record<string, string | number>) => string) {
+  return t(`quality.status.${status}` as any);
+}
+
+function scoreLabel(job: QualityJob) {
+  if (job.review?.score === null || job.review?.score === undefined) return "—";
+  return `${job.review.score}${job.review.grade ? ` · ${job.review.grade}` : ""}`;
+}
+
+export function QualityPage({ session }: { session: SessionInfo }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { t } = useI18n();
+  const [q, setQ] = React.useState("");
+  const [status, setStatus] = React.useState("");
+  const [source, setSource] = React.useState("");
+  const [judger, setJudger] = React.useState("");
+  const [appealStatus, setAppealStatus] = React.useState("open");
+  const [appealQuery, setAppealQuery] = React.useState("");
+  const [resolveId, setResolveId] = React.useState<string | null>(null);
+  const [resolution, setResolution] = React.useState("");
+  const [accepted, setAccepted] = React.useState(true);
+  const [expandedJob, setExpandedJob] = React.useState<string | null>(null);
+  const canWrite = session.abilities.releases_write;
+
+  const query = React.useMemo(() => {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set("q", q.trim());
+    if (status) params.set("status", status);
+    if (source) params.set("source", source);
+    if (judger.trim()) params.set("judger_version", judger.trim());
+    return params.toString();
+  }, [q, status, source, judger]);
+
+  const jobs = useQuery({
+    queryKey: ["quality-jobs", query],
+    queryFn: () => apiFetch<{ jobs: QualityJob[]; more: boolean }>(`/api/v1/quality/jobs?${query}`),
+    refetchInterval: (data) => data.state.data?.jobs.some((job) => ["queued", "running", "retry"].includes(job.status)) ? 5000 : false,
+  });
+  const stats = useQuery({ queryKey: ["quality-stats"], queryFn: () => apiFetch<Stats>("/api/v1/quality/stats"), refetchInterval: 30_000 });
+  const appeals = useQuery({
+    queryKey: ["quality-appeals", appealStatus, appealQuery],
+    queryFn: () => apiFetch<{ appeals: Appeal[] }>(`/api/v1/quality/appeals?status=${encodeURIComponent(appealStatus)}&q=${encodeURIComponent(appealQuery)}`),
+    refetchInterval: appealStatus === "open" ? 15_000 : false,
+  });
+  const ranking = useQuery({ queryKey: ["quality-rank-preview"], queryFn: () => apiFetch<{ rows: RankRow[] }>("/api/v1/quality/rank-preview"), refetchInterval: 30_000 });
+
+  const jobDetail = useQuery({
+    queryKey: ["quality-job-detail", expandedJob],
+    queryFn: () => apiFetch<{ job: QualityJob; attempts: { status: string; stage: string | null; attempts: number; error: string | null; judger_name: string; judger_version: string; dry_run: boolean; updated_at: string }[] }>(`/api/v1/quality/jobs/${encodeURIComponent(expandedJob ?? "")}`),
+    enabled: Boolean(expandedJob),
+  });
+
+  const retry = useMutation({
+    mutationFn: (id: string) => apiFetch<{ job: QualityJob }>(`/api/v1/quality/jobs/${encodeURIComponent(id)}/retry`, { method: "POST" }),
+    onSuccess: () => { toast(t("quality.retryQueued")); void qc.invalidateQueries({ queryKey: ["quality-jobs"] }); },
+    onError: (error) => toast(error instanceof Error ? error.message : t("quality.retryFailed"), "error"),
+  });
+  const resolve = useMutation({
+    mutationFn: ({ id, accepted: value, text }: { id: string; accepted: boolean; text: string }) => apiFetch(`/api/v1/quality/appeals/${encodeURIComponent(id)}/resolve`, { method: "POST", body: { accepted: value, resolution: text } }),
+    onSuccess: () => { toast(t("quality.appealResolved")); setResolveId(null); setResolution(""); void qc.invalidateQueries({ queryKey: ["quality-appeals"] }); },
+    onError: (error) => toast(error instanceof Error ? error.message : t("quality.appealResolveFailed"), "error"),
+  });
+
+  const coveragePercent = stats.data?.coverage.packages ? Math.round((stats.data.coverage.assessed / stats.data.coverage.packages) * 100) : 0;
+  const distributionMax = Math.max(1, ...(stats.data?.distribution.map((x) => x.count) ?? [1]));
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-1">
+          <h1 className="text-lg font-bold tracking-tight">{t("quality.title")}</h1>
+          <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground">{t("quality.subtitle")}</p>
+        </div>
+        <Button variant="outline" size="sm" onClick={() => { void jobs.refetch(); void stats.refetch(); void appeals.refetch(); void ranking.refetch(); }}>
+          <RefreshCw className="h-3.5 w-3.5" /> {t("quality.refresh")}
+        </Button>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <MetricCard icon={<ShieldCheck className="h-4 w-4" />} title={t("quality.coverage")} value={`${coveragePercent}%`} detail={t("quality.coverageDetail", { assessed: stats.data?.coverage.assessed ?? 0, packages: stats.data?.coverage.packages ?? 0 })} />
+        <MetricCard icon={<BarChart3 className="h-4 w-4" />} title={t("quality.completed")} value={String(stats.data?.coverage.complete ?? 0)} detail={t("quality.completedDetail", { queued: stats.data?.coverage.queued ?? 0 })} />
+        <MetricCard icon={<CircleAlert className="h-4 w-4" />} title={t("quality.commonIssues")} value={stats.data?.common_issues[0]?.rule ?? "—"} detail={stats.data?.common_issues[0] ? t("quality.findingCount", { count: stats.data.common_issues[0].count }) : t("quality.noFindings")} />
+        <MetricCard icon={<Sparkles className="h-4 w-4" />} title={t("quality.cost")} value={`${(stats.data?.cost.neurons ?? 0).toFixed(1)} N`} detail={t("quality.costDetail", { jobs: stats.data?.cost.jobs ?? 0 })} />
+      </div>
+
+      <Card>
+        <CardHeader>
+          <div><CardTitle>{t("quality.jobs")}</CardTitle><CardDescription>{t("quality.jobsDesc")}</CardDescription></div>
+          <Badge variant="outline" className="font-mono">{t("quality.shown", { count: jobs.data?.jobs.length ?? 0 })}</Badge>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <Input className="w-full sm:w-56" value={q} onChange={(event) => setQ(event.target.value)} placeholder={t("quality.searchPlaceholder")} />
+            <NativeSelect className="w-full sm:w-auto" value={status} onChange={(event) => setStatus(event.target.value)} aria-label={t("quality.filterStatus")}><option value="">{t("quality.allStatuses")}</option><option value="queued">{t("quality.status.queued")}</option><option value="running">{t("quality.status.running")}</option><option value="retry">{t("quality.status.retry")}</option><option value="complete">{t("quality.status.complete")}</option><option value="failed">{t("quality.status.failed")}</option><option value="stale">{t("quality.status.stale")}</option></NativeSelect>
+            <NativeSelect className="w-full sm:w-auto" value={source} onChange={(event) => setSource(event.target.value)} aria-label={t("quality.filterSource")}><option value="">{t("quality.allSources")}</option><option value="auto">{t("quality.automatic")}</option><option value="manual">{t("quality.manual")}</option></NativeSelect>
+            <Input className="w-full sm:w-40" value={judger} onChange={(event) => setJudger(event.target.value)} placeholder={t("quality.judgerVersion")} />
+          </div>
+          <Table>
+            <thead><tr><Th>{t("quality.col.package")}</Th><Th>{t("quality.col.status")}</Th><Th>{t("quality.col.result")}</Th><Th>{t("quality.col.judger")}</Th><Th>{t("quality.col.cost")}</Th><Th>{t("quality.col.updated")}</Th><Th className="text-right">{t("quality.col.action")}</Th></tr></thead>
+            <tbody>
+              {jobs.isLoading ? <tr><Td colSpan={7} className="py-8 text-center text-muted-foreground">{t("quality.loadingQueue")}</Td></tr> : (jobs.data?.jobs ?? []).length === 0 ? <tr><Td colSpan={7} className="py-8 text-center text-muted-foreground">{t("quality.emptyJobs")}</Td></tr> : jobs.data?.jobs.map((job) => (
+                <React.Fragment key={job.id}>
+                <tr className="hover:bg-muted/40">
+                  <Td><button type="button" className="text-left" onClick={() => setExpandedJob(expandedJob === job.id ? null : job.id)}><div className="font-medium">{job.file}</div><div className="font-mono text-[11px] text-muted-foreground">{job.repo}@{job.tag} · r{job.revision} · {job.target}/{job.tier}</div><div className="text-[11px] text-muted-foreground">{job.source}{job.dry_run ? " · dry run" : ""} · {expandedJob === job.id ? t("quality.hideHistory") : t("quality.showHistory")}</div></button></Td>
+                  <Td><div className="flex items-center gap-1.5"><Badge variant={statusTone[job.status]}>{stateLabel(job.status, t)}</Badge>{job.stage && <span className="text-[11px] text-muted-foreground">{job.stage}</span>}</div>{job.error && <div className="mt-1 max-w-xs text-[11px] text-destructive">{job.error}</div>}</Td>
+                  <Td><span className="font-mono font-semibold">{scoreLabel(job)}</span>{job.review?.summary && <div className="max-w-[220px] truncate text-[11px] text-muted-foreground" title={job.review.summary}>{job.review.summary}</div>}</Td>
+                  <Td><div className="font-mono text-[11px]">{job.judger_name} {job.judger_version}</div><div className="text-[11px] text-muted-foreground">try {job.attempts}</div></Td>
+                  <Td className="whitespace-nowrap font-mono text-[11px]">{job.neurons == null ? "—" : `${job.neurons.toFixed(1)} N`}</Td>
+                  <Td className="whitespace-nowrap text-[11px] text-muted-foreground">{formatRelative(job.updated_at, "en")}</Td>
+                  <Td className="text-right">{canWrite && job.status === "failed" && <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate(job.id)}><RotateCcw className="h-3 w-3" /> {t("quality.retry")}</Button>}</Td>
+                </tr>
+                {expandedJob === job.id && <tr><Td colSpan={7} className="bg-muted/20"><div className="space-y-2"><div className="text-[11px] font-semibold">{t("quality.attemptHistory")}</div>{jobDetail.isLoading ? <div className="text-[11px] text-muted-foreground">{t("quality.loadingHistory")}</div> : (jobDetail.data?.attempts ?? []).map((attempt, index) => <div key={`${attempt.updated_at}-${index}`} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"><Badge variant={statusTone[attempt.status]}>{stateLabel(attempt.status, t)}</Badge><span>{attempt.stage ?? "—"}</span><span>attempt {attempt.attempts}</span><span>{attempt.judger_name} {attempt.judger_version}{attempt.dry_run ? " · dry run" : ""}</span><span className="text-muted-foreground">{formatRelative(attempt.updated_at, "en")}</span>{attempt.error && <span className="text-destructive">{attempt.error}</span>}</div>)}</div></Td></tr>}
+                </React.Fragment>
+              ))}
+            </tbody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <div className="grid gap-5 xl:grid-cols-[1fr_1fr]">
+        <Card>
+          <CardHeader><div><CardTitle>{t("quality.distribution")}</CardTitle><CardDescription>{t("quality.distributionDesc")}</CardDescription></div></CardHeader>
+          <CardContent className="space-y-2">{(stats.data?.distribution ?? []).length === 0 ? <p className="text-xs text-muted-foreground">{t("quality.noReports")}</p> : stats.data?.distribution.map((item) => <div key={item.bucket} className="flex items-center gap-3 text-xs"><span className="w-8 font-mono">{item.bucket}</span><div className="h-2 flex-1 overflow-hidden rounded-full bg-muted"><div className="h-full rounded-full bg-primary" style={{ width: `${Math.max(4, (item.count / distributionMax) * 100)}%` }} /></div><span className="w-8 text-right font-mono text-muted-foreground">{item.count}</span></div>)}</CardContent>
+        </Card>
+        <Card>
+          <CardHeader><div><CardTitle>{t("quality.commonFindings")}</CardTitle><CardDescription>{t("quality.commonFindingsDesc")}</CardDescription></div></CardHeader>
+          <CardContent>{(stats.data?.common_issues ?? []).length === 0 ? <p className="text-xs text-muted-foreground">{t("quality.noFindings")}</p> : <div className="grid grid-cols-2 gap-x-5 gap-y-2">{stats.data?.common_issues.map((item) => <div key={item.rule} className="flex justify-between gap-2 text-xs"><span className="font-mono">{item.rule}</span><span className="text-muted-foreground">{item.count}</span></div>)}</div>}</CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader><div><CardTitle>{t("quality.ranking")}</CardTitle><CardDescription>{t("quality.rankingDesc")}</CardDescription></div><Scale className="h-4 w-4 text-muted-foreground" /></CardHeader>
+        <CardContent><Table><thead><tr><Th>#</Th><Th>{t("quality.col.work")}</Th><Th>{t("quality.col.quality")}</Th><Th>{t("quality.col.factor")}</Th><Th>{t("quality.col.effectiveRank")}</Th></tr></thead><tbody>{(ranking.data?.rows ?? []).slice(0, 20).map((row, index) => <tr key={row.repo}><Td className="font-mono">{index + 1}</Td><Td><div className="font-medium">{row.name || row.repo}</div><div className="font-mono text-[11px] text-muted-foreground">{row.repo}</div></Td><Td>{row.quality_score == null ? <Badge variant="outline">{t("quality.unassessed")}</Badge> : <span className="font-mono">{row.quality_score}</span>}</Td><Td className="font-mono text-xs">{row.factor.toFixed(3)}</Td><Td className="font-mono text-xs">{row.effective_rank_score.toFixed(2)} <span className="text-muted-foreground">from {row.base_rank_score?.toFixed(2) ?? "—"}</span></Td></tr>)}</tbody></Table></CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><div><CardTitle>{t("quality.appeals")}</CardTitle><CardDescription>{t("quality.appealsDesc")}</CardDescription></div><Badge variant="outline">{t("quality.staffOnly")}</Badge></CardHeader>
+        <CardContent className="space-y-3">
+          <div className="flex flex-wrap gap-2"><Input className="w-full sm:w-56" value={appealQuery} onChange={(event) => setAppealQuery(event.target.value)} placeholder={t("quality.searchAppeal")} /><NativeSelect className="w-full sm:w-auto" value={appealStatus} onChange={(event) => setAppealStatus(event.target.value)} aria-label="Filter appeal status"><option value="open">{t("quality.open")}</option><option value="accepted">{t("quality.accepted")}</option><option value="rejected">{t("quality.rejected")}</option><option value="">{t("quality.allStatuses")}</option></NativeSelect></div>
+          {(appeals.data?.appeals ?? []).length === 0 ? <p className="py-5 text-xs text-muted-foreground">{t("quality.emptyAppeals")}</p> : <div className="space-y-2">{appeals.data?.appeals.map((appeal) => <div key={appeal.id} className="rounded-md border border-border p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><div><span className="font-mono font-semibold">{appeal.rule}</span><span className="ml-2 text-muted-foreground">{appeal.repo}@{appeal.tag} · {appeal.file}</span></div><Badge variant={appeal.status === "open" ? "warning" : appeal.status === "accepted" ? "success" : "destructive"}>{appeal.status}</Badge></div><p className="mt-2 leading-relaxed">{appeal.message}</p>{appeal.resolution && <p className="mt-2 text-muted-foreground">Resolution: {appeal.resolution}</p>}{appeal.status === "open" && canWrite && (resolveId === appeal.id ? <div className="mt-3 space-y-2"><Textarea value={resolution} onChange={(event) => setResolution(event.target.value)} placeholder={t("quality.resolutionPlaceholder")} /><div className="flex flex-wrap justify-end gap-2"><Button size="sm" variant="outline" onClick={() => { setResolveId(null); setResolution(""); }}>{t("common.cancel")}</Button><Button size="sm" variant={accepted ? "default" : "destructive"} disabled={resolve.isPending || !resolution.trim()} onClick={() => resolve.mutate({ id: appeal.id, accepted, text: resolution.trim() })}>{accepted ? t("quality.acceptAppeal") : t("quality.rejectAppeal")}</Button><Button size="sm" variant="outline" onClick={() => setAccepted((value) => !value)}>{accepted ? t("quality.switchReject") : t("quality.switchAccept")}</Button></div></div> : <Button className="mt-3" size="sm" variant="outline" onClick={() => { setResolveId(appeal.id); setAccepted(true); }}>{t("quality.resolve")}</Button>)}</div>)}</div>}
+        </CardContent>
+      </Card>
+      <p className="flex items-center gap-1.5 text-[11px] text-muted-foreground"><Clock3 className="h-3.5 w-3.5" /> {t("quality.dryRunNote")}</p>
+    </div>
+  );
+}
+
+function MetricCard({ icon, title, value, detail }: { icon: React.ReactNode; title: string; value: string; detail: string }) {
+  return <Card><CardContent className="flex items-start gap-3"><div className="mt-0.5 rounded-md bg-primary/10 p-2 text-primary">{icon}</div><div className="min-w-0"><div className="text-[11px] text-muted-foreground">{title}</div><div className="mt-0.5 truncate text-lg font-semibold tracking-tight">{value}</div><div className="text-[11px] text-muted-foreground">{detail}</div></div></CardContent></Card>;
+}

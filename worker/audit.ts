@@ -24,7 +24,9 @@ export interface AuditEntryInput {
     | "featured"
     | "takedown"
     | "note"
-    | "session";
+    | "session"
+    | "quality_job"
+    | "quality_appeal";
   targetId: string;
   before?: unknown;
   after?: unknown;

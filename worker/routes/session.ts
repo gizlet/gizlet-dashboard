@@ -28,6 +28,7 @@ sessionRoutes.get("/api/v1/session", (c) =>
           featured: hasRole(actor.roles, "curator"),
           releases_read: hasRole(actor.roles, "curator"),
           releases_write: isAdmin,
+          quality: hasRole(actor.roles, "curator"),
           blog: hasRole(actor.roles, "editor"),
           moderation: hasRole(actor.roles, "curator"),
           dmca_reverse: isAdmin,

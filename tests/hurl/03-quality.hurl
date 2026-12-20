@@ -1,0 +1,82 @@
+# Quality dashboard worker and fixture contract
+POST {{base}}/api/v1/dev/seed
+Content-Type: application/json
+{}
+HTTP 200
+
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{"id":"usr_quality_admin","name":"Quality Admin","email":"quality-admin@gizlet.test","roles":["admin"]}
+HTTP 201
+[Captures]
+quality_cookie: jsonpath "$.cookie"
+
+GET {{base}}/api/v1/quality/jobs
+HTTP 401
+
+GET {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.release.revision" == 1
+jsonpath "$.packages" count == 1
+jsonpath "$.packages[0].file" == "overeaten-arm64.gzl"
+
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":true}
+HTTP 202
+[Captures]
+dry_run_id: jsonpath "$.job.id"
+[Asserts]
+jsonpath "$.job.dry_run" == true
+jsonpath "$.job.source" == "manual"
+jsonpath "$.job.judger_name" == "Firefly"
+jsonpath "$.job.judger_version" == "1.0.0"
+
+# The package identity is part of the idempotency key for active dry runs.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":true}
+HTTP 202
+[Asserts]
+jsonpath "$.job.id" == "{{dry_run_id}}"
+
+GET {{base}}/api/v1/quality/jobs?q=overeaten-arm64.gzl&status=queued
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.jobs" count >= 1
+jsonpath "$.jobs[0].file" == "overeaten-arm64.gzl"
+jsonpath "$.jobs[0].dry_run" == true
+
+# Formal and dry-run jobs are separate records for one package.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":false}
+HTTP 202
+[Asserts]
+jsonpath "$.job.dry_run" == false
+
+GET {{base}}/api/v1/quality/stats
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.coverage.packages" >= 1
+jsonpath "$.cost.jobs" == 0
+
+# Wrong revision is rejected before queue insertion.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":2,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":false}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "revision_changed"
