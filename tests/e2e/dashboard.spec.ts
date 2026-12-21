@@ -210,7 +210,7 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.getByRole("button", { name: "发布与安全扫描", exact: true }).click();
     await expect(page.getByRole("heading", { name: "发布版本、镜像队列与安全扫描" })).toBeVisible();
     await expect(page.getByText("github.com/gizlet/overeaten", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "质量评分", exact: true }).first().click();
+    await page.locator("tr", { hasText: "github.com/gizlet/overeaten" }).getByRole("button", { name: "质量评分", exact: true }).click();
     await expect(page.getByText("包质量评分")).toBeVisible();
     await expect(page.getByRole("button", { name: "正式评分", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "试运行", exact: true })).toBeVisible();
@@ -451,5 +451,75 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.getByRole("button", { name: "Confirm Revoke Admin" }).click();
     await expect(page.getByText("Revoked admin")).toBeVisible();
     await expect(adminSwitch).toHaveAttribute("aria-checked", "false");
+  });
+
+  test("curator filters installer shelf, toggles awesome, sees readable portmaster badge without filter chip, and inspects new permissions", async ({
+    page,
+    request,
+  }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_curator", name: "Cora Curator", email: "curator@e2e.test", roles: ["curator"] },
+    });
+    expect(res.ok()).toBeTruthy();
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/gizlets");
+    await expect(page.getByText("NES Installer")).toBeVisible();
+    await expect(page.getByText("PM Classic")).toBeVisible();
+    // Legacy portmaster package still shows readable portmaster badge
+    await expect(page.locator("tbody").getByText("portmaster", { exact: true })).toBeVisible();
+
+    // Platform filter bar intentionally omits PortMaster while keeping ROM/native/port platforms
+    const platformSelect = page.getByLabel("Filter platform");
+    const platformValues = await platformSelect.locator("option").evaluateAll((opts) =>
+      opts.map((opt) => (opt as HTMLOptionElement).value),
+    );
+    expect(platformValues).not.toContain("portmaster");
+    expect(platformValues).toContain("gba");
+    expect(platformValues).toContain("nes");
+
+    // Filter to Installer shelf and toggle Awesome ON
+    await page.getByLabel("Filter shelf").selectOption("installer");
+    await expect(page.getByText("NES Installer")).toBeVisible();
+    await expect(page.getByText("Overeaten")).toHaveCount(0);
+
+    const awesomeSwitch = page.getByRole("switch", { name: "Toggle Awesome for NES Installer" });
+    await awesomeSwitch.click();
+    await expect(awesomeSwitch).toHaveAttribute("aria-checked", "true");
+
+    // Inspect NES Installer: verifies installer badge, subcategories, and assets.scan / store.install permissions in EN & ZH-CN
+    await page.getByText("NES Installer").first().click();
+    await expect(page.getByText("Permissions (4)")).toBeVisible();
+    await expect(page.getByText("Scan asset index")).toBeVisible();
+    await expect(page.getByText("assets.scan", { exact: true })).toBeVisible();
+    await expect(page.getByText("Queue store installs")).toBeVisible();
+    await expect(page.getByText("store.install", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).click();
+
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByText("NES 安装器").first()).toBeVisible();
+    await page.getByText("NES 安装器").first().click();
+    await expect(page.getByText("系统权限 (4)")).toBeVisible();
+    await expect(page.getByText("扫描资源索引")).toBeVisible();
+    await expect(page.getByText("发起商店安装")).toBeVisible();
+    await page.getByRole("button", { name: "关闭" }).click();
+    await page.getByRole("button", { name: "EN", exact: true }).click();
+
+    // Store Featured tab: shelf filter bar includes Installers/Launchers and has no PortMaster chip
+    await page.getByRole("tab", { name: "Store Featured" }).click();
+    const shelfGroup = page.getByRole("group", { name: "Filter Store Featured by shelf" });
+    await expect(shelfGroup.getByRole("button", { name: /Installers/i })).toBeVisible();
+    await expect(shelfGroup.getByRole("button", { name: /Launchers/i })).toBeVisible();
+    await expect(shelfGroup.getByRole("button", { name: /PortMaster/i })).toHaveCount(0);
+
+    await shelfGroup.getByRole("button", { name: /Installers/i }).click();
+    await expect(page.getByText("NES Installer").first()).toBeVisible();
+
+    // Clean up Awesome state back to false
+    await page.getByRole("switch", { name: "Toggle Awesome for NES Installer" }).first().click();
+    await expect(page.getByText("No gizlets are currently marked Awesome.")).toBeVisible();
   });
 });

@@ -7,8 +7,19 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { Sparkles, Star, Trash2, X } from "lucide-react";
+import { Download, LayoutGrid, Shield, Sparkles, Star, Trash2, X } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import {
+  ALL_SHELVES,
+  FILTERABLE_PLATFORMS,
+  isKnownPermission,
+  isPrivilegedPermission,
+  shelfBadgeVariant,
+  shouldShowPlatformBadge,
+  STORE_SHELVES,
+  type GizletShelf,
+  type StoreShelf,
+} from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
 import { formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -40,6 +51,10 @@ interface GizletItem {
   owner: string;
   kind: string;
   category: string;
+  shelf: GizletShelf;
+  subcategories: string[];
+  tags: string[];
+  permissions: string[];
   platform: string | null;
   source: "github" | "hosted";
   version: string | null;
@@ -118,6 +133,16 @@ function heroBadge(label: string) {
   );
 }
 
+function shelfBadge(shelf: GizletShelf, label: string) {
+  return (
+    <Badge variant={shelfBadgeVariant(shelf)}>
+      {shelf === "installer" && <Download className="h-2.5 w-2.5" />}
+      {shelf === "launcher" && <LayoutGrid className="h-2.5 w-2.5" />}
+      {label}
+    </Badge>
+  );
+}
+
 function useToggleAwesome() {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -160,9 +185,17 @@ const colHelper = createColumnHelper<GizletItem>();
 
 export function GizletsPage({ session }: { session: SessionInfo }) {
   const [params, setParams] = useSearchParams();
+  const initialShelf = params.get("shelf") ?? "";
+  const initialPlatform = params.get("platform") ?? "";
   const [tab, setTab] = React.useState(params.get("tab") ?? "all");
   const [search, setSearch] = React.useState("");
   const [visFilter, setVisFilter] = React.useState("");
+  const [shelfFilter, setShelfFilter] = React.useState(
+    (ALL_SHELVES as readonly string[]).includes(initialShelf) ? initialShelf : "",
+  );
+  const [platformFilter, setPlatformFilter] = React.useState(
+    (FILTERABLE_PLATFORMS as readonly string[]).includes(initialPlatform) ? initialPlatform : "",
+  );
   const [kindFilter, setKindFilter] = React.useState("");
   const [sourceFilter, setSourceFilter] = React.useState("");
   const [warnFilter, setWarnFilter] = React.useState("");
@@ -185,6 +218,8 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
     const p = new URLSearchParams();
     if (search.trim()) p.set("q", search.trim());
     if (visFilter) p.set("visibility", visFilter);
+    if (shelfFilter) p.set("shelf", shelfFilter);
+    if (platformFilter) p.set("platform", platformFilter);
     if (kindFilter) p.set("kind", kindFilter);
     if (sourceFilter) p.set("source", sourceFilter);
     if (warnFilter) p.set("warnings", warnFilter);
@@ -194,7 +229,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
     p.set("sort", sort);
     p.set("limit", "100");
     return p.toString();
-  }, [search, visFilter, kindFilter, sourceFilter, warnFilter, publishFilter, awesomeFilter, heroFilter, sort]);
+  }, [search, visFilter, shelfFilter, platformFilter, kindFilter, sourceFilter, warnFilter, publishFilter, awesomeFilter, heroFilter, sort]);
 
   const { data, isLoading } = useQuery({
     queryKey: ["gizlets", queryStr],
@@ -215,14 +250,16 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
           );
         },
       }),
-      colHelper.accessor("kind", {
+      colHelper.accessor("shelf", {
         header: t("gizlets.col.kindPlatform"),
         cell: (info) => {
           const g = info.row.original;
           return (
             <div className="flex flex-wrap gap-1">
-              <Badge>{tEnum("kind", g.kind)}</Badge>
-              {g.platform && <Badge className="font-mono">{g.platform}</Badge>}
+              {shelfBadge(g.shelf, tEnum("shelf", g.shelf))}
+              {shouldShowPlatformBadge(g.platform, g.shelf) && g.platform && (
+                <Badge className="font-mono">{g.platform}</Badge>
+              )}
               {!g.publish && <Badge variant="warning">publish=false</Badge>}
             </div>
           );
@@ -369,6 +406,32 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <NativeSelect
+              value={shelfFilter}
+              onChange={(e) => setShelfFilter(e.target.value)}
+              aria-label={t("gizlets.filter.shelfAria")}
+              className="w-full sm:w-auto"
+            >
+              <option value="">{t("gizlets.filter.allShelves")}</option>
+              {ALL_SHELVES.map((s) => (
+                <option key={s} value={s}>
+                  {tEnum("shelf", s)}
+                </option>
+              ))}
+            </NativeSelect>
+            <NativeSelect
+              value={platformFilter}
+              onChange={(e) => setPlatformFilter(e.target.value)}
+              aria-label={t("gizlets.filter.platformAria")}
+              className="w-full sm:w-auto"
+            >
+              <option value="">{t("gizlets.filter.allPlatforms")}</option>
+              {FILTERABLE_PLATFORMS.map((plat) => (
+                <option key={plat} value={plat}>
+                  {plat}
+                </option>
+              ))}
+            </NativeSelect>
             <NativeSelect
               value={kindFilter}
               onChange={(e) => setKindFilter(e.target.value)}
@@ -610,12 +673,52 @@ function GizletInspectorSheet({
                   {visBadge(g.visibility, tEnum("vis", g.visibility))}
                   {g.hero && heroBadge(t("gizlets.mark.hero"))}
                   {g.awesome && awesomeBadge(t("gizlets.mark.awesome"))}
-                  <Badge>{tEnum("kind", g.kind)}</Badge>
+                  {shelfBadge(g.shelf, tEnum("shelf", g.shelf))}
+                  {g.platform && <Badge className="font-mono">{g.platform}</Badge>}
                   {g.version && <Badge className="font-mono">v{g.version}</Badge>}
                   <Badge className="font-mono">{tEnum("source", g.source)}</Badge>
                   <Badge className="tnum font-mono">{t("gizlets.inspector.score", { n: g.score })}</Badge>
                   <Badge className="tnum font-mono">{t("gizlets.inspector.flame", { n: g.flame })}</Badge>
                 </div>
+
+                {g.subcategories.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-medium text-muted-foreground">{t("gizlets.inspector.subcategories")}:</span>
+                    {g.subcategories.map((sub) => (
+                      <Badge key={sub} variant="outline" className="font-mono">
+                        {sub}
+                      </Badge>
+                    ))}
+                  </div>
+                )}
+
+                {g.permissions.length > 0 && (
+                  <div className="flex flex-col gap-2 rounded-md border border-border p-3.5">
+                    <div className="flex items-center gap-1.5 text-xs font-medium">
+                      <Shield className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{t("gizlets.inspector.permissions", { n: g.permissions.length })}</span>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t("gizlets.inspector.permissionsDesc")}
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {g.permissions.map((perm) => {
+                        const known = isKnownPermission(perm);
+                        const label = known ? tEnum("perm", perm) : perm;
+                        return (
+                          <Badge
+                            key={perm}
+                            variant={isPrivilegedPermission(perm) ? "warning" : "outline"}
+                            title={perm}
+                          >
+                            <span>{label}</span>
+                            {known && <span className="font-mono text-[10px] opacity-75">{perm}</span>}
+                          </Badge>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {canCurate && (
                   <div className="flex flex-col gap-2.5">
@@ -829,26 +932,55 @@ function GizletInspectorSheet({
   );
 }
 
+interface FeaturedResponse {
+  mode: "default";
+  shelf: StoreShelf | null;
+  gizlets: FeaturedGizletItem[];
+  awesome: FeaturedGizletItem[];
+  hero: FeaturedGizletItem[];
+  awesome_by_shelf?: Record<StoreShelf, number>;
+  listed_by_shelf?: Record<StoreShelf, number>;
+}
+
 function FeaturedEditor({ canCurate, onInspect }: { canCurate: boolean; onInspect: (repo: string) => void }) {
   const { locale, t, tEnum, localizedName } = useI18n();
+  const [shelf, setShelf] = React.useState<"" | StoreShelf>("");
   const awesomeMut = useToggleAwesome();
   const heroMut = useToggleHero();
 
   const { data, isLoading } = useQuery({
-    queryKey: ["featured"],
+    queryKey: ["featured", shelf],
     queryFn: () =>
-      apiFetch<{ mode: "default"; gizlets: FeaturedGizletItem[]; awesome: FeaturedGizletItem[]; hero: FeaturedGizletItem[] }>("/api/v1/featured"),
+      apiFetch<FeaturedResponse>(shelf ? `/api/v1/featured?shelf=${encodeURIComponent(shelf)}` : "/api/v1/featured"),
   });
-
-  if (isLoading) return <div className="py-8 text-center text-xs text-muted-foreground">{t("gizlets.featured.loading")}</div>;
 
   const heroItems = data?.hero ?? [];
   const awesomeItems = data?.awesome ?? [];
   const items = data?.gizlets ?? [];
+  const awesomeCounts = data?.awesome_by_shelf;
 
   return (
     <div className="flex flex-col gap-4">
-      <Card>
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("gizlets.featured.shelfAria")}>
+        <Button variant={shelf === "" ? "default" : "outline"} size="sm" onClick={() => setShelf("")}>
+          {t("gizlets.featured.shelfAll")}
+        </Button>
+        {STORE_SHELVES.map((s) => {
+          const count = awesomeCounts?.[s] ?? 0;
+          return (
+            <Button key={s} variant={shelf === s ? "default" : "outline"} size="sm" onClick={() => setShelf(s)}>
+              <span>{t(`gizlets.featured.shelf.${s}`)}</span>
+              {count > 0 && <span className="ml-1 font-mono text-[10.5px] opacity-80">{count}</span>}
+            </Button>
+          );
+        })}
+      </div>
+
+      {isLoading ? (
+        <div className="py-8 text-center text-xs text-muted-foreground">{t("gizlets.featured.loading")}</div>
+      ) : (
+        <>
+          <Card>
         <CardHeader>
           <div>
             <CardTitle>{t("gizlets.featured.heroTitle", { n: heroItems.length })}</CardTitle>
@@ -909,12 +1041,12 @@ function FeaturedEditor({ canCurate, onInspect }: { canCurate: boolean; onInspec
                   </div>
                 </Td>
                 <Td>
-                  <Badge variant="outline">{g.category}</Badge>
-                  {g.platform && (
-                    <Badge variant="info" className="ml-1 font-mono">
-                      {g.platform}
-                    </Badge>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {shelfBadge(g.shelf, tEnum("shelf", g.shelf))}
+                    {shouldShowPlatformBadge(g.platform, g.shelf) && g.platform && (
+                      <Badge className="font-mono">{g.platform}</Badge>
+                    )}
+                  </div>
                 </Td>
                 <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
                 <Td className="text-right font-mono text-muted-foreground">{g.downloads.toLocaleString()}</Td>
@@ -997,12 +1129,12 @@ function FeaturedEditor({ canCurate, onInspect }: { canCurate: boolean; onInspec
                   </div>
                 </Td>
                 <Td>
-                  <Badge variant="outline">{g.category}</Badge>
-                  {g.platform && (
-                    <Badge variant="info" className="ml-1 font-mono">
-                      {g.platform}
-                    </Badge>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {shelfBadge(g.shelf, tEnum("shelf", g.shelf))}
+                    {shouldShowPlatformBadge(g.platform, g.shelf) && g.platform && (
+                      <Badge className="font-mono">{g.platform}</Badge>
+                    )}
+                  </div>
                 </Td>
                 <Td className="text-right font-mono font-semibold">{g.flame.toLocaleString()}</Td>
                 <Td className="font-mono text-[11px] text-muted-foreground">{formatRelative(g.updated_at, locale)}</Td>
@@ -1088,12 +1220,12 @@ function FeaturedEditor({ canCurate, onInspect }: { canCurate: boolean; onInspec
                   </button>
                 </Td>
                 <Td>
-                  <Badge variant="outline">{g.category}</Badge>
-                  {g.platform && (
-                    <Badge variant="info" className="ml-1 font-mono">
-                      {g.platform}
-                    </Badge>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {shelfBadge(g.shelf, tEnum("shelf", g.shelf))}
+                    {shouldShowPlatformBadge(g.platform, g.shelf) && g.platform && (
+                      <Badge className="font-mono">{g.platform}</Badge>
+                    )}
+                  </div>
                 </Td>
                 <Td>
                   <div className="flex justify-center">
@@ -1135,6 +1267,8 @@ function FeaturedEditor({ canCurate, onInspect }: { canCurate: boolean; onInspec
           )}
         </tbody>
       </Table>
+        </>
+      )}
     </div>
   );
 }

@@ -499,6 +499,124 @@ describe("registry atomic security regressions (PGlite)", () => {
     }
   });
 
+  it("filters exclusive installer/launcher shelves, supports awesome curation on installers and ROM shells, and returns permissions", async () => {
+    const pg = await makePgTestDb();
+    try {
+      const now = new Date();
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, platform, tags, permissions, latest_tag, stable_tag, version, visibility, publish, awesome, hero, flame, created_at, updated_at, checked_at)
+         VALUES
+           ('github.com/gizlet/installer-nes', 'gizlet', 'installer-nes', 'io.gizlet.installer-nes', 'NES Installer', 'app', 'app', 'native', ARRAY['installer']::text[], ARRAY['apps.read','apps.launch','assets.scan','store.install']::text[], 'v0.1.0', 'v0.1.0', '0.1.0', 'listed', true, false, false, 400, $1, $1, $1),
+           ('github.com/gizlet/shelf-launcher', 'gizlet', 'shelf-launcher', 'io.gizlet.shelf-launcher', 'Shelf Launcher', 'app', 'app', 'native', ARRAY['launcher']::text[], ARRAY['apps.read','apps.launch']::text[], 'v0.4.0', 'v0.4.0', '0.4.0', 'listed', true, true, false, 350, $1, $1, $1),
+           ('github.com/gizlet/plain-app', 'gizlet', 'plain-app', 'io.gizlet.plain-app', 'Plain App', 'app', 'app', 'native', ARRAY['utility']::text[], ARRAY[]::text[], 'v1.0.0', 'v1.0.0', '1.0.0', 'listed', true, false, false, 200, $1, $1, $1),
+           ('github.com/gizlet/nes-mario', 'gizlet', 'nes-mario', 'io.gizlet.nes-mario', 'NES Shell', 'app', 'game', 'nes', ARRAY['platformer']::text[], ARRAY[]::text[], 'v1.0.0', 'v1.0.0', '1.0.0', 'listed', true, true, false, 150, $1, $1, $1),
+           ('github.com/retro/pm-game', 'retro', 'pm-game', 'dev.retro.pm-game', 'PM Game', 'app', 'game', 'portmaster', ARRAY['action']::text[], ARRAY[]::text[], 'v1.0.0', 'v1.0.0', '1.0.0', 'listed', true, false, false, 120, $1, $1, $1)`,
+        [now],
+      );
+      for (const [repo, tag] of [
+        ["github.com/gizlet/installer-nes", "v0.1.0"],
+        ["github.com/gizlet/shelf-launcher", "v0.4.0"],
+        ["github.com/gizlet/plain-app", "v1.0.0"],
+        ["github.com/gizlet/nes-mario", "v1.0.0"],
+        ["github.com/retro/pm-game", "v1.0.0"],
+      ]) {
+        await pg.pool.query(
+          `INSERT INTO releases (repo, tag, version, status, revision, spec_json, mirrored, published_at, updated_at, source)
+           VALUES ($1, $2, '1.0.0', 'ready', 1, '{}'::jsonb, true, $3, $3, 'github')`,
+          [repo, tag, now],
+        );
+      }
+
+      const env = Object.assign(pg.env, {
+        DASHBOARD_ORIGIN: "https://dashboard.gizlet.io",
+        ADMIN_TOKEN: crypto.randomUUID(),
+        DL_ORIGIN: "https://dl.gizlet.io",
+      });
+      const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} };
+      const req = (path: string, method = "GET") =>
+        app.fetch(
+          new Request(`https://dashboard.gizlet.io${path}`, {
+            method,
+            headers: { Authorization: `Bearer ${env.ADMIN_TOKEN}` },
+          }),
+          env as unknown as Env,
+          ctx,
+        );
+
+      // shelf=installer, category=installer, subcategory=installer all isolate the installer shelf
+      for (const qs of ["shelf=installer", "category=installer", "subcategory=installer"]) {
+        const res = await req(`/api/v1/gizlets?${qs}`);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as {
+          gizlets: { repo: string; shelf: string; subcategories: string[]; permissions: string[] }[];
+        };
+        assert.deepEqual(body.gizlets.map((g) => g.repo), ["github.com/gizlet/installer-nes"]);
+        assert.equal(body.gizlets[0]?.shelf, "installer");
+        assert.deepEqual(body.gizlets[0]?.subcategories, ["installer"]);
+        assert.deepEqual(body.gizlets[0]?.permissions, ["apps.read", "apps.launch", "assets.scan", "store.install"]);
+      }
+
+      // shelf=app excludes both installer and launcher; platform=native excludes exclusive shelves unless requested
+      const appRes = await (await req("/api/v1/gizlets?shelf=app")).json() as { gizlets: { repo: string }[] };
+      assert.deepEqual(appRes.gizlets.map((g) => g.repo), ["github.com/gizlet/plain-app"]);
+
+      const nativeRes = await (await req("/api/v1/gizlets?platform=native")).json() as { gizlets: { repo: string }[] };
+      assert.deepEqual(nativeRes.gizlets.map((g) => g.repo), ["github.com/gizlet/plain-app"]);
+
+      const nativeInstRes = await (await req("/api/v1/gizlets?shelf=installer&platform=native")).json() as { gizlets: { repo: string }[] };
+      assert.deepEqual(nativeInstRes.gizlets.map((g) => g.repo), ["github.com/gizlet/installer-nes"]);
+
+      // Legacy portmaster packages remain readable and queryable by platform
+      const pmRes = await (await req("/api/v1/gizlets?platform=portmaster")).json() as {
+        gizlets: { repo: string; platform: string; shelf: string }[];
+      };
+      assert.deepEqual(pmRes.gizlets.map((g) => g.repo), ["github.com/retro/pm-game"]);
+      assert.equal(pmRes.gizlets[0]?.platform, "portmaster");
+      assert.equal(pmRes.gizlets[0]?.shelf, "game");
+
+      // Operator workflow: set awesome=false on ROM shell and awesome=true on installer-* app
+      const clearRom = await req("/api/v1/gizlets/github.com/gizlet/nes-mario/awesome", "DELETE");
+      assert.equal(clearRom.status, 200);
+      const setInst = await req("/api/v1/gizlets/github.com/gizlet/installer-nes/awesome", "PUT");
+      assert.equal(setInst.status, 200);
+
+      // /api/v1/featured?shelf=installer previews installer default ranking and curated awesome picks
+      const featInstRes = await req("/api/v1/featured?shelf=installer");
+      assert.equal(featInstRes.status, 200);
+      const featInst = (await featInstRes.json()) as {
+        shelf: string | null;
+        gizlets: { repo: string; shelf: string; awesome: boolean }[];
+        awesome: { repo: string; shelf: string }[];
+        awesome_by_shelf: Record<string, number>;
+        listed_by_shelf: Record<string, number>;
+      };
+      assert.equal(featInst.shelf, "installer");
+      assert.deepEqual(featInst.gizlets.map((g) => g.repo), ["github.com/gizlet/installer-nes"]);
+      assert.equal(featInst.gizlets[0]?.awesome, true);
+      assert.deepEqual(featInst.awesome.map((g) => g.repo), ["github.com/gizlet/installer-nes"]);
+      assert.equal(featInst.awesome_by_shelf.installer, 1);
+      assert.equal(featInst.awesome_by_shelf.launcher, 1);
+      assert.equal(featInst.awesome_by_shelf.game, 0);
+      assert.equal(featInst.listed_by_shelf.installer, 1);
+      assert.equal(featInst.listed_by_shelf.game, 2);
+
+      // Invalid shelf/category/platform/subcategory filters return 400
+      for (const bad of [
+        "/api/v1/gizlets?shelf=bogus",
+        "/api/v1/gizlets?category=bogus",
+        "/api/v1/gizlets?platform=bad_plat!",
+        "/api/v1/gizlets?subcategory=bad_sub!",
+        "/api/v1/featured?shelf=runtime",
+        "/api/v1/featured?shelf=bogus",
+      ]) {
+        const res = await req(bad);
+        assert.equal(res.status, 400, `expected 400 for ${bad}`);
+      }
+    } finally {
+      await pg.close();
+    }
+  });
+
   it("READ_ONLY_MAINTENANCE=1 rejects non-GET/HEAD requests to /api/* with 503 while allowing GET", async () => {
     const env = { READ_ONLY_MAINTENANCE: "1" } as unknown as Env;
 

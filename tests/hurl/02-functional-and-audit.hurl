@@ -20,14 +20,15 @@ GET {{base}}/api/v1/overview?range=7d
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.gizlets.total" >= 4
+jsonpath "$.gizlets.total" >= 7
 jsonpath "$.blog.total" >= 1
 jsonpath "$.probes" count >= 1
 jsonpath "$.awaiting[0].names['zh-CN']" == "口袋像素合成器"
+jsonpath "$.awaiting[0].shelf" == "app"
 jsonpath "$.registrations" count == 7
 jsonpath "$.publishes" count == 7
-jsonpath "$.publishes[*].new_apps" contains 3
-jsonpath "$.publishes[*].releases" contains 2
+jsonpath "$.publishes[*].new_apps" contains 6
+jsonpath "$.publishes[*].releases" contains 5
 jsonpath "$.publishes[*].releases" contains 1
 
 GET {{base}}/api/v1/overview?range=30d
@@ -174,9 +175,89 @@ GET {{base}}/api/v1/gizlets?awesome=0
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets" count == 5
 jsonpath "$.gizlets[*].repo" contains "github.com/momo-dev/gba-companion"
 jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/runtime-godot4"
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/installer-nes"
+
+# Shelf filtering (installer, launcher, app) & legacy portmaster readability & permissions
+GET {{base}}/api/v1/gizlets?shelf=installer
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 1
+jsonpath "$.gizlets[0].repo" == "github.com/gizlet/installer-nes"
+jsonpath "$.gizlets[0].shelf" == "installer"
+jsonpath "$.gizlets[0].subcategories[0]" == "installer"
+jsonpath "$.gizlets[0].permissions" contains "assets.scan"
+jsonpath "$.gizlets[0].permissions" contains "store.install"
+
+GET {{base}}/api/v1/gizlets?shelf=launcher
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 1
+jsonpath "$.gizlets[0].repo" == "github.com/gizlet/shelf-launcher"
+jsonpath "$.gizlets[0].shelf" == "launcher"
+
+GET {{base}}/api/v1/gizlets?shelf=app
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 1
+jsonpath "$.gizlets[0].repo" == "gizlet.io/kuro/pixel-synth"
+
+GET {{base}}/api/v1/gizlets?platform=portmaster
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlets" count == 1
+jsonpath "$.gizlets[0].repo" == "github.com/retro-fan/pm-classic"
+jsonpath "$.gizlets[0].platform" == "portmaster"
+
+GET {{base}}/api/v1/gizlets?shelf=invalid
+Cookie: {{admin_cookie}}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/installer-nes/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == true
+jsonpath "$.gizlet.shelf" == "installer"
+
+GET {{base}}/api/v1/featured?shelf=installer
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.shelf" == "installer"
+jsonpath "$.gizlets" count == 1
+jsonpath "$.gizlets[0].repo" == "github.com/gizlet/installer-nes"
+jsonpath "$.awesome" count == 1
+jsonpath "$.awesome[0].repo" == "github.com/gizlet/installer-nes"
+jsonpath "$.awesome_by_shelf.installer" == 1
+jsonpath "$.awesome_by_shelf.game" == 1
+jsonpath "$.awesome_by_shelf.app" == 1
+
+GET {{base}}/api/v1/featured?shelf=bogus
+Cookie: {{admin_cookie}}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+DELETE {{base}}/api/v1/gizlets/github.com/gizlet/installer-nes/awesome
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.awesome" == false
 
 # Store Featured returns listed gizlets in unified default rank order plus curated awesome list
 GET {{base}}/api/v1/featured
@@ -184,12 +265,14 @@ Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
 jsonpath "$.mode" == "default"
-jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets" count == 4
 jsonpath "$.gizlets[0].repo" == "github.com/gizlet/overeaten"
 jsonpath "$.gizlets[0].awesome" == true
 jsonpath "$.gizlets[0].names['zh-CN']" == "自助大胃王"
-jsonpath "$.gizlets[1].repo" == "gizlet.io/kuro/pixel-synth"
 jsonpath "$.gizlets[0].rank_score" > 0
+jsonpath "$.gizlets[*].repo" contains "gizlet.io/kuro/pixel-synth"
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/installer-nes"
+jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/shelf-launcher"
 jsonpath "$.awesome" count == 2
 jsonpath "$.awesome[0].repo" == "github.com/gizlet/overeaten"
 jsonpath "$.awesome[1].repo" == "gizlet.io/kuro/pixel-synth"
@@ -225,7 +308,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.awesome" count == 0
 jsonpath "$.hero" count == 0
-jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets" count == 4
 jsonpath "$.gizlets[0].awesome" == false
 jsonpath "$.gizlets[0].hero" == false
 
@@ -291,7 +374,7 @@ GET {{base}}/api/v1/gizlets?hero=0
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.gizlets" count == 2
+jsonpath "$.gizlets" count == 5
 jsonpath "$.gizlets[*].repo" contains "github.com/momo-dev/gba-companion"
 jsonpath "$.gizlets[*].repo" contains "github.com/gizlet/runtime-godot4"
 

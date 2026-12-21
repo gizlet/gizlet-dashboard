@@ -48,7 +48,7 @@ releaseRoutes.get("/api/v1/releases", (c) =>
       `SELECT r.*, g.name AS gizlet_name, g.names AS gizlet_names
          FROM releases r LEFT JOIN gizlets g ON g.repo = r.repo
         ${filter}
-        ORDER BY r.updated_at DESC
+        ORDER BY r.updated_at DESC, r.repo ASC, r.tag DESC
         LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
       params,
     );
