@@ -150,16 +150,24 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
 
     await client.query(
       `INSERT INTO gizlets
-        (repo, owner, name_repo, repository_id, app_id, name, names, description, kind, category, platform, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
+        (repo, owner, name_repo, repository_id, app_id, name, names, description, kind, category, platform, tags, permissions, latest_tag, stable_tag, version, downloads, visibility, visibility_locked, publish, marks, score, flame, created_at, updated_at, checked_at)
        VALUES
-        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '{"zh-CN":"自助大胃王"}'::jsonb, '3D handheld buffet game', 'app', 'game', 'native', 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', true, true, ARRAY['scanned']::text[], 92, 4820, $1, $1, $1),
-        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', '{"zh-CN":"口袋像素合成器"}'::jsonb, 'Chiptune synth for handhelds', 'app', 'app', 'native', 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', false, true, ARRAY[]::text[], 55, 215, $1, $1, $1),
-        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', '{"zh-Hans":"GBA 伴侣"}'::jsonb, 'Pocket utility', 'app', 'game', 'gba', 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', false, true, ARRAY[]::text[], 48, 98, $1, $1, $1),
-        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', '{}'::jsonb, 'Shared Godot 4 runtime', 'runtime', 'app', NULL, 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', false, true, ARRAY['scanned']::text[], 70, 0, $1, $1, $1)
+        ('github.com/gizlet/overeaten', 'gizlet', 'overeaten', 1001, 'overeaten', 'Overeaten', '{"zh-CN":"自助大胃王"}'::jsonb, '3D handheld buffet game', 'app', 'game', 'native', ARRAY['arcade']::text[], ARRAY[]::text[], 'v1.4.2', 'v1.4.2', '1.4.2', 12940, 'listed', true, true, ARRAY['scanned']::text[], 92, 4820, $1, $1, $1),
+        ('gizlet.io/kuro/pixel-synth', 'kuro', 'pixel-synth', 2001, 'pixel-synth', 'Pixel Synth Pocket', '{"zh-CN":"口袋像素合成器"}'::jsonb, 'Chiptune synth for handhelds', 'app', 'app', 'native', ARRAY['media']::text[], ARRAY[]::text[], 'v0.3.0', 'v0.3.0', '0.3.0', 610, 'published', false, true, ARRAY[]::text[], 55, 215, $1, $1, $1),
+        ('github.com/momo-dev/gba-companion', 'momo-dev', 'gba-companion', 1002, 'gba-companion', 'GBA Companion', '{"zh-Hans":"GBA 伴侣"}'::jsonb, 'Pocket utility', 'app', 'game', 'gba', ARRAY['rpg']::text[], ARRAY[]::text[], 'v1.0.1', 'v1.0.1', '1.0.1', 340, 'published', false, true, ARRAY[]::text[], 48, 98, $1, $1, $1),
+        ('github.com/gizlet/runtime-godot4', 'gizlet', 'runtime-godot4', 1003, 'runtime-godot4', 'Godot 4 Runtime', '{}'::jsonb, 'Shared Godot 4 runtime', 'runtime', 'app', NULL, ARRAY[]::text[], ARRAY[]::text[], 'v4.4.0', 'v4.4.0', '4.4.0', 9210, 'published', false, true, ARRAY['scanned']::text[], 70, 0, $1, $1, $1),
+        ('github.com/gizlet/installer-nes', 'gizlet', 'installer-nes', 1005, 'io.gizlet.installer-nes', 'NES Installer', '{"zh-CN":"NES 安装器"}'::jsonb, 'Scan volumes and install NES ROM shells', 'app', 'app', 'native', ARRAY['installer']::text[], ARRAY['apps.read','apps.launch','assets.scan','store.install']::text[], 'v0.1.0', 'v0.1.0', '0.1.0', 420, 'listed', true, true, ARRAY['scanned']::text[], 84, 350, $1, $1, $1),
+        ('github.com/gizlet/shelf-launcher', 'gizlet', 'shelf-launcher', 1006, 'io.gizlet.shelf-launcher', 'Shelf Launcher', '{"zh-CN":"书架启动器"}'::jsonb, 'Custom handheld home screen', 'app', 'app', 'native', ARRAY['launcher']::text[], ARRAY['apps.read','apps.launch']::text[], 'v0.4.0', 'v0.4.0', '0.4.0', 510, 'listed', true, true, ARRAY['scanned']::text[], 81, 300, $1, $1, $1),
+        ('github.com/retro-fan/pm-classic', 'retro-fan', 'pm-classic', 1007, 'dev.retro-fan.pm-classic', 'PM Classic', '{}'::jsonb, 'Legacy PortMaster package', 'app', 'game', 'portmaster', ARRAY['action']::text[], ARRAY[]::text[], 'v1.0.0', 'v1.0.0', '1.0.0', 150, 'published', true, true, ARRAY[]::text[], 60, 80, $1, $1, $1)
        ON CONFLICT (repo) DO UPDATE SET
         name = excluded.name,
         names = excluded.names,
         description = excluded.description,
+        kind = excluded.kind,
+        category = excluded.category,
+        platform = excluded.platform,
+        tags = excluded.tags,
+        permissions = excluded.permissions,
         latest_tag = excluded.latest_tag,
         stable_tag = excluded.stable_tag,
         version = excluded.version,
@@ -183,7 +191,10 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
         ('github.com/gizlet/overeaten', 'v1.4.2', '1.4.2', 'ready', 1, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, 'clean', 'github'),
         ('gizlet.io/kuro/pixel-synth', 'v0.3.0', '0.3.0', 'ready', 2, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, NULL, 'uploaded'),
         ('github.com/momo-dev/gba-companion', 'v1.0.1', '1.0.1', 'checking', 1, NULL, '["missing cover art"]'::jsonb, $1::jsonb, false, $3, $3, NULL, 'github'),
-        ('github.com/gizlet/runtime-godot4', 'v4.4.0', '4.4.0', 'failed', 1, 'manifest mismatch', '[]'::jsonb, $1::jsonb, false, $2, $2, NULL, 'github')
+        ('github.com/gizlet/runtime-godot4', 'v4.4.0', '4.4.0', 'failed', 1, 'manifest mismatch', '[]'::jsonb, $1::jsonb, false, $4, $4, NULL, 'github'),
+        ('github.com/gizlet/installer-nes', 'v0.1.0', '0.1.0', 'ready', 1, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, 'clean', 'github'),
+        ('github.com/gizlet/shelf-launcher', 'v0.4.0', '0.4.0', 'ready', 1, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, 'clean', 'github'),
+        ('github.com/retro-fan/pm-classic', 'v1.0.0', '1.0.0', 'ready', 1, NULL, '[]'::jsonb, $1::jsonb, true, $2, $2, NULL, 'github')
        ON CONFLICT (repo, tag) DO UPDATE SET
         version = excluded.version,
         status = excluded.status,
@@ -196,14 +207,17 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
         updated_at = excluded.updated_at,
         scan = excluded.scan,
         source = excluded.source`,
-      [spec, nowDate, fromMs(now - 45 * 60 * 1000)],
+      [spec, nowDate, fromMs(now - 45 * 60 * 1000), fromMs(now - 60 * 1000)],
     );
 
     await client.query(
       `INSERT INTO packages (repo, tag, file, target, tier, entry, size, sha256, object, revision)
        VALUES
         ('github.com/gizlet/overeaten', 'v1.4.2', 'overeaten-arm64.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'overeaten', 1024000, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'github.com/gizlet/overeaten/v1.4.2/packages/r1/overeaten-arm64.gzl', 1),
-        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2)
+        ('gizlet.io/kuro/pixel-synth', 'v0.3.0', 'pixel-synth.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'synth', 512000, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'gizlet.io/kuro/pixel-synth/v0.3.0/packages/r2/pixel-synth.gzl', 2),
+        ('github.com/gizlet/installer-nes', 'v0.1.0', 'installer-nes.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'installer-nes', 256000, 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc', 'github.com/gizlet/installer-nes/v0.1.0/packages/r1/installer-nes.gzl', 1),
+        ('github.com/gizlet/shelf-launcher', 'v0.4.0', 'shelf-launcher.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'shelf-launcher', 384000, 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd', 'github.com/gizlet/shelf-launcher/v0.4.0/packages/r1/shelf-launcher.gzl', 1),
+        ('github.com/retro-fan/pm-classic', 'v1.0.0', 'pm-classic.gzl', 'aarch64-unknown-linux-gnu', 'lite', 'pm-classic', 768000, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'github.com/retro-fan/pm-classic/v1.0.0/packages/r1/pm-classic.gzl', 1)
        ON CONFLICT (repo, tag, file) DO UPDATE SET
         target = excluded.target,
         tier = excluded.tier,

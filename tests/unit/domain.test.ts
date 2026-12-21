@@ -6,6 +6,27 @@ import { parseTakedownOptions } from "../../worker/lib/dmca.ts";
 import { validateThresholds } from "../../worker/lib/fame.ts";
 import { parseRepoAddress } from "../../worker/lib/repo.ts";
 import { fillDailySeries, parseOverviewRange, utcDayWindow } from "../../worker/lib/overview.ts";
+import {
+  canonicalCategory,
+  canonicalSubcategories,
+  isInstallerGizlet,
+  isLauncherGizlet,
+  parseSlugFilter,
+  PERMISSIONS,
+  shelfOf,
+  stringArray,
+  subcategoryConditionSql,
+} from "../../worker/lib/catalog.ts";
+import { sqlBinder } from "../../worker/lib/pg.ts";
+import {
+  FILTERABLE_PLATFORMS,
+  isKnownPermission,
+  isPrivilegedPermission,
+  KNOWN_PERMISSIONS,
+  shelfBadgeVariant,
+  shouldShowPlatformBadge,
+  STORE_SHELVES,
+} from "../../web/lib/catalog.ts";
 import { localizedText } from "../../web/lib/localized.ts";
 
 describe("blog input validation & state transitions", () => {
@@ -187,5 +208,70 @@ describe("short links, DMCA, Fame thresholds & repo addresses", () => {
       { day: "2024-03-01", users: 0 },
       { day: "2024-03-02", users: 7 },
     ]);
+  });
+
+  it("classifies exclusive installer and launcher shelves, filters out PortMaster chip, and recognizes new permissions", () => {
+    assert.equal(shelfOf({ kind: "app", category: "app", tags: ["installer"] }), "installer");
+    assert.equal(shelfOf({ kind: "app", category: "app", tags: ["installers"] }), "installer");
+    assert.equal(isInstallerGizlet({ kind: "app", category: "app", tags: ["installer"] }), true);
+    assert.equal(isLauncherGizlet({ kind: "app", category: "app", tags: ["installer"] }), false);
+
+    assert.equal(shelfOf({ kind: "app", category: "app", tags: ["launcher"] }), "launcher");
+    assert.equal(shelfOf({ kind: "app", category: "app", tags: ["home-screen"] }), "launcher");
+    assert.equal(isLauncherGizlet({ kind: "app", category: "app", tags: ["launcher"] }), true);
+    assert.equal(isInstallerGizlet({ kind: "app", category: "app", tags: ["launcher"] }), false);
+
+    // Exclusive shelves remain disjoint from games, plain apps, services, and runtimes
+    assert.equal(shelfOf({ kind: "app", category: "app", tags: ["utility"] }), "app");
+    assert.equal(shelfOf({ kind: "app", category: "learning", tags: [] }), "app");
+    assert.equal(shelfOf({ kind: "app", category: "game", tags: ["rpg"] }), "game");
+    assert.equal(shelfOf({ kind: "app", category: "app", tags: ["retroarch"] }), "game");
+    assert.equal(canonicalCategory("app", "app", ["retroarch"]), "game");
+    assert.equal(shelfOf({ kind: "service", category: "app", tags: ["network"] }), "service");
+    assert.equal(shelfOf({ kind: "runtime", category: "app", tags: ["installer"] }), "runtime");
+
+    assert.deepEqual(canonicalSubcategories({ kind: "app", category: "app", tags: ["installers", "installer"] }), ["installer"]);
+    assert.deepEqual(canonicalSubcategories({ kind: "app", category: "learning", tags: ["education"] }), ["learning"]);
+    assert.deepEqual(canonicalSubcategories({ kind: "runtime", category: "app", tags: ["installer"] }), []);
+    // Object.prototype keys must resolve as plain string subcategories rather than inherited properties
+    assert.deepEqual(
+      canonicalSubcategories({
+        kind: "app",
+        category: "app",
+        tags: ["__proto__", "constructor", "toString", "valueOf", "installers"],
+      }),
+      ["__proto__", "constructor", "tostring", "valueof", "installer"],
+    );
+    const ctorBinder = sqlBinder();
+    const ctorSql = subcategoryConditionSql("constructor", ctorBinder.bind, "g");
+    assert.match(ctorSql, /COALESCE\(g\.tags/);
+    assert.deepEqual(ctorBinder.params, [["constructor"]]);
+    const protoBinder = sqlBinder();
+    subcategoryConditionSql("__proto__", protoBinder.bind, "g");
+    assert.deepEqual(protoBinder.params, [["__proto__"]]);
+    assert.deepEqual(stringArray('["assets.scan","store.install"]'), ["assets.scan", "store.install"]);
+    assert.equal(parseSlugFilter("installer"), "installer");
+    assert.equal(parseSlugFilter("bad_slug!"), "invalid");
+
+    // Store shelves include installer mirroring launcher; UI platform filter omits portmaster while keeping badge readable
+    assert.deepEqual([...STORE_SHELVES], ["game", "app", "service", "launcher", "installer"]);
+    assert.equal((FILTERABLE_PLATFORMS as readonly string[]).includes("portmaster"), false);
+    assert.equal((FILTERABLE_PLATFORMS as readonly string[]).includes("nes"), true);
+    assert.equal(shouldShowPlatformBadge("portmaster", "game"), true);
+    assert.equal(shouldShowPlatformBadge("gba", "game"), true);
+    assert.equal(shouldShowPlatformBadge("native", "game"), true);
+    assert.equal(shouldShowPlatformBadge("native", "installer"), false);
+    assert.equal(shouldShowPlatformBadge("native", "launcher"), false);
+    assert.equal(shelfBadgeVariant("installer"), "info");
+    assert.equal(shelfBadgeVariant("launcher"), "violet");
+
+    // Both backend and frontend recognize assets.scan and store.install permissions
+    assert.deepEqual([...KNOWN_PERMISSIONS], [...PERMISSIONS]);
+    assert.equal(isKnownPermission("assets.scan"), true);
+    assert.equal(isKnownPermission("store.install"), true);
+    assert.equal(isPrivilegedPermission("assets.scan"), true);
+    assert.equal(isPrivilegedPermission("store.install"), true);
+    assert.equal(isPrivilegedPermission("apps.read"), false);
+    assert.equal(isKnownPermission("future.perm"), false);
   });
 });

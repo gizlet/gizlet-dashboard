@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiFetch, type SessionInfo } from "@/lib/api";
+import { shelfBadgeVariant, type GizletShelf } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
 import { formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
@@ -51,6 +52,7 @@ interface OverviewResponse {
     names?: Record<string, string>;
     owner: string;
     kind: string;
+    shelf?: GizletShelf;
     platform: string | null;
     source: string;
     version: string | null;
@@ -554,7 +556,10 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
                           <div className="font-mono text-[11px] text-muted-foreground">{g.repo}</div>
                         </Td>
                         <Td>
-                          <Badge>{tEnum("source", g.source)}</Badge>
+                          <div className="flex flex-wrap items-center gap-1">
+                            {g.shelf && <Badge variant={shelfBadgeVariant(g.shelf)}>{tEnum("shelf", g.shelf)}</Badge>}
+                            <Badge>{tEnum("source", g.source)}</Badge>
+                          </div>
                         </Td>
                         <Td className="whitespace-nowrap font-mono">{g.version ? `v${g.version}` : "—"}</Td>
                         <Td>

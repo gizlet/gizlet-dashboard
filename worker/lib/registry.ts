@@ -42,6 +42,7 @@ export interface GizletRow {
   hero: boolean;
   web_play: boolean;
   background: string[] | string;
+  permissions?: string[] | string;
   private: boolean;
   marks: string[] | string;
   rating_count: number;

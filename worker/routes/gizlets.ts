@@ -13,6 +13,22 @@ import {
 import { queryAll, queryOne, sqlBinder } from "../lib/pg.ts";
 import { hostedRef, isHostedKey, repoRef } from "../lib/repo.ts";
 import {
+  canonicalCategory,
+  canonicalSubcategories,
+  isCategoryFilter,
+  isGizletShelf,
+  isStoreShelf,
+  parseSlugFilter,
+  platformConditionSql,
+  shelfCaseSql,
+  shelfConditionSql,
+  shelfOf,
+  STORE_SHELVES,
+  stringArray,
+  subcategoryConditionSql,
+  type StoreShelf,
+} from "../lib/catalog.ts";
+import {
   deleteGizlet,
   dlUrl,
   isBlocked,
@@ -50,6 +66,11 @@ function actorForFame(actor: {
 
 function gizletSummary(env: Env, g: GizletRow & { release_warnings?: unknown }) {
   const marks = parseJson<string[]>(g.marks, []);
+  const tags = stringArray(g.tags);
+  const category = canonicalCategory(g.kind, g.category, tags);
+  const shelf = shelfOf({ kind: g.kind, category: g.category, tags });
+  const subcategories = canonicalSubcategories({ kind: g.kind, category: g.category, tags });
+  const permissions = stringArray(g.permissions);
   return {
     repo: g.repo,
     owner: g.owner,
@@ -59,7 +80,11 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: unknown }) 
     names: parseJson<Record<string, string>>(g.names, {}),
     description: g.description,
     kind: g.kind,
-    category: g.category,
+    category,
+    shelf,
+    subcategories,
+    tags,
+    permissions,
     platform: g.platform,
     source: isHostedKey(g.repo) ? "hosted" : "github",
     version: g.version,
@@ -94,7 +119,10 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     const q = (c.req.query("q") ?? "").trim().slice(0, 100);
     const visibility = c.req.query("visibility");
     const kind = c.req.query("kind");
-    const platform = c.req.query("platform");
+    const shelfRaw = c.req.query("shelf")?.trim().toLowerCase() ?? "";
+    const categoryRaw = c.req.query("category")?.trim().toLowerCase() ?? "";
+    const subcategory = parseSlugFilter(c.req.query("subcategory"));
+    const platform = parseSlugFilter(c.req.query("platform"));
     const source = c.req.query("source");
     const warnings = c.req.query("warnings");
     const publish = c.req.query("publish");
@@ -106,6 +134,18 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
 
     if (visibility && !(VISIBILITIES as readonly string[]).includes(visibility)) {
       return apiError(c, 400, "bad_request", "invalid visibility filter");
+    }
+    if (shelfRaw && !isGizletShelf(shelfRaw)) {
+      return apiError(c, 400, "bad_request", "invalid shelf filter");
+    }
+    if (categoryRaw && !isCategoryFilter(categoryRaw)) {
+      return apiError(c, 400, "bad_request", "invalid category filter");
+    }
+    if (subcategory === "invalid") {
+      return apiError(c, 400, "bad_request", "invalid subcategory filter");
+    }
+    if (platform === "invalid") {
+      return apiError(c, 400, "bad_request", "invalid platform filter");
     }
 
     const where: string[] = [];
@@ -119,9 +159,27 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     }
     if (visibility) where.push(`g.visibility = ${bind(visibility)}`);
     if (kind) where.push(`g.kind = ${bind(kind)}`);
+    if (shelfRaw && isGizletShelf(shelfRaw)) {
+      where.push(shelfConditionSql(shelfRaw, bind, "g"));
+    }
+    if (categoryRaw && isCategoryFilter(categoryRaw)) {
+      where.push(shelfConditionSql(categoryRaw, bind, "g"));
+    }
+    if (subcategory) {
+      where.push(subcategoryConditionSql(subcategory, bind, "g"));
+    }
     if (platform) {
-      if (platform === "native") where.push(`g.kind = 'app' AND (g.platform = 'native' OR g.platform IS NULL)`);
-      else where.push(`g.platform = ${bind(platform)}`);
+      const includeExclusiveShelves =
+        shelfRaw === "installer" ||
+        shelfRaw === "launcher" ||
+        categoryRaw === "installer" ||
+        categoryRaw === "launcher" ||
+        subcategory === "installer" ||
+        subcategory === "installers" ||
+        subcategory === "launcher" ||
+        subcategory === "launchers" ||
+        subcategory === "home-screen";
+      where.push(platformConditionSql(platform, bind, "g", { includeExclusiveShelves }));
     }
     if (source === "hosted") where.push(`g.repo LIKE 'gizlet.io/%'`);
     else if (source === "github") where.push(`g.repo LIKE 'github.com/%'`);
@@ -416,8 +474,26 @@ gizletRoutes.delete(`/api/v1/gizlets/${KEY}`, (c) =>
 
 gizletRoutes.get("/api/v1/featured", (c) =>
   withStaff(c, { role: "curator" }, async (_actor, pool) => {
+    const shelfRaw = c.req.query("shelf")?.trim().toLowerCase() ?? "";
+    if (shelfRaw && !isStoreShelf(shelfRaw)) {
+      return apiError(c, 400, "bad_request", "invalid shelf filter");
+    }
+    const shelf: StoreShelf | null = shelfRaw && isStoreShelf(shelfRaw) ? shelfRaw : null;
     const now = new Date();
-    const [rows, awesomeRows, heroRows] = await Promise.all([
+
+    const rankBinder = sqlBinder([now]);
+    const rankShelfClause = shelf ? ` AND ${shelfConditionSql(shelf, rankBinder.bind, "g")}` : "";
+
+    const awesomeBinder = sqlBinder([now]);
+    const awesomeShelfClause = shelf ? ` AND ${shelfConditionSql(shelf, awesomeBinder.bind, "g")}` : "";
+
+    const heroBinder = sqlBinder([now]);
+    const heroShelfClause = shelf ? ` AND ${shelfConditionSql(shelf, heroBinder.bind, "g")}` : "";
+
+    const countBinder = sqlBinder();
+    const shelfExpr = shelfCaseSql("g", countBinder.bind);
+
+    const [rows, awesomeRows, heroRows, shelfCountRows] = await Promise.all([
       queryAll<GizletRow & { live_rank_score: number }>(
         pool,
         `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
@@ -425,31 +501,54 @@ gizletRoutes.get("/api/v1/featured", (c) =>
           WHERE g.visibility = 'listed'
             AND g.publish
             AND g.kind <> 'runtime'
-            AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')
+            AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')${rankShelfClause}
           ORDER BY live_rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
           LIMIT 60`,
-        [now],
+        rankBinder.params,
       ),
       queryAll<GizletRow & { live_rank_score: number }>(
         pool,
         `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
            FROM gizlets g
           WHERE g.awesome
-            AND g.kind <> 'runtime'
+            AND g.kind <> 'runtime'${awesomeShelfClause}
           ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC
           LIMIT 200`,
-        [now],
+        awesomeBinder.params,
       ),
       queryAll<GizletRow & { live_rank_score: number }>(
         pool,
         `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
            FROM gizlets g
           WHERE g.hero
-            AND g.kind <> 'runtime'
+            AND g.kind <> 'runtime'${heroShelfClause}
           ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC`,
-        [now],
+        heroBinder.params,
+      ),
+      queryAll<{ shelf: string; awesome_count: number; listed_count: number }>(
+        pool,
+        `SELECT ${shelfExpr} AS shelf,
+                count(*) FILTER (WHERE g.awesome)::integer AS awesome_count,
+                count(*) FILTER (
+                  WHERE g.visibility = 'listed'
+                    AND g.publish
+                    AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')
+                )::integer AS listed_count
+           FROM gizlets g
+          WHERE g.kind <> 'runtime'
+          GROUP BY 1`,
+        countBinder.params,
       ),
     ]);
+
+    const awesomeByShelf = Object.fromEntries(STORE_SHELVES.map((s) => [s, 0])) as Record<StoreShelf, number>;
+    const listedByShelf = Object.fromEntries(STORE_SHELVES.map((s) => [s, 0])) as Record<StoreShelf, number>;
+    for (const row of shelfCountRows) {
+      if (isStoreShelf(row.shelf)) {
+        awesomeByShelf[row.shelf] = Number(row.awesome_count ?? 0);
+        listedByShelf[row.shelf] = Number(row.listed_count ?? 0);
+      }
+    }
 
     const toItem = (g: GizletRow & { live_rank_score: number }) => ({
       ...gizletSummary(c.env, g),
@@ -460,9 +559,12 @@ gizletRoutes.get("/api/v1/featured", (c) =>
     return c.json(
       {
         mode: "default",
+        shelf,
         gizlets: rows.map(toItem),
         awesome: awesomeRows.map(toItem),
         hero: heroRows.map(toItem),
+        awesome_by_shelf: awesomeByShelf,
+        listed_by_shelf: listedByShelf,
       },
       200,
       { "cache-control": "no-store" },

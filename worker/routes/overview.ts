@@ -6,6 +6,7 @@ import { postJson, listPosts } from "../lib/blog.ts";
 import { queryOverviewHttpSummary } from "../lib/analytics.ts";
 import { fillDailySeries, parseOverviewRange, utcDayWindow } from "../lib/overview.ts";
 import { queryAll, queryOne } from "../lib/pg.ts";
+import { shelfOf, stringArray } from "../lib/catalog.ts";
 import { parseJson } from "../lib/registry.ts";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
@@ -150,6 +151,8 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             names: unknown;
             owner: string;
             kind: string;
+            category: string;
+            tags: string[] | string;
             platform: string | null;
             version: string | null;
             latest_tag: string | null;
@@ -157,7 +160,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
             release_warnings: unknown;
           }>(
             pool,
-            `SELECT g.repo, g.name, g.names, g.owner, g.kind, g.platform, g.version, g.latest_tag, g.updated_at,
+            `SELECT g.repo, g.name, g.names, g.owner, g.kind, g.category, g.tags, g.platform, g.version, g.latest_tag, g.updated_at,
                     r.warnings AS release_warnings
                FROM gizlets g
                JOIN releases r ON r.repo = g.repo AND r.tag = g.latest_tag AND r.status = 'ready'
@@ -333,6 +336,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
           names: parseJson<Record<string, string>>(r.names, {}),
           owner: r.owner,
           kind: r.kind,
+          shelf: shelfOf({ kind: r.kind, category: r.category, tags: stringArray(r.tags) }),
           platform: r.platform,
           source: r.repo.startsWith("gizlet.io/") ? "hosted" : "github",
           version: r.version,
