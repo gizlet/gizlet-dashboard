@@ -35,16 +35,16 @@ export type Permission = (typeof PERMISSIONS)[number];
 type SqlBind = (value: unknown) => string;
 type GizletAlias = "g" | "gizlets";
 
-const TAG_ALIASES: Record<string, string> = {
-  installers: "installer",
-  launchers: "launcher",
-  "home-screen": "launcher",
-  emulators: "emulator",
-  emulation: "emulator",
-  retroarch: "emulator",
-  libretro: "emulator",
-  education: "learning",
-};
+const TAG_ALIASES: ReadonlyMap<string, string> = new Map([
+  ["installers", "installer"],
+  ["launchers", "launcher"],
+  ["home-screen", "launcher"],
+  ["emulators", "emulator"],
+  ["emulation", "emulator"],
+  ["retroarch", "emulator"],
+  ["libretro", "emulator"],
+  ["education", "learning"],
+]);
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
@@ -135,7 +135,7 @@ export function canonicalSubcategories(row: { kind: string; category: string; ta
   const out: string[] = [];
   for (const tag of raw) {
     const lower = tag.toLowerCase();
-    const mapped = TAG_ALIASES[lower] ?? lower;
+    const mapped = TAG_ALIASES.get(lower) ?? lower;
     if (!seen.has(mapped)) {
       seen.add(mapped);
       out.push(mapped);
@@ -203,7 +203,8 @@ export function shelfConditionSql(shelf: GizletShelf, bind: SqlBind, alias: Gizl
 
 /** Parameterized SQL predicate matching a subcategory (supporting `installer`, `launcher`, aliases). */
 export function subcategoryConditionSql(subcategory: string, bind: SqlBind, alias: GizletAlias = "g"): string {
-  const canonical = TAG_ALIASES[subcategory] ?? subcategory;
+  const lower = subcategory.trim().toLowerCase();
+  const canonical = TAG_ALIASES.get(lower) ?? lower;
   if (canonical === "installer") return shelfConditionSql("installer", bind, alias);
   if (canonical === "launcher") return shelfConditionSql("launcher", bind, alias);
   if (canonical === "emulator") {

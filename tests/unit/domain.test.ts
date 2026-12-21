@@ -15,7 +15,9 @@ import {
   PERMISSIONS,
   shelfOf,
   stringArray,
+  subcategoryConditionSql,
 } from "../../worker/lib/catalog.ts";
+import { sqlBinder } from "../../worker/lib/pg.ts";
 import {
   FILTERABLE_PLATFORMS,
   isKnownPermission,
@@ -231,6 +233,22 @@ describe("short links, DMCA, Fame thresholds & repo addresses", () => {
     assert.deepEqual(canonicalSubcategories({ kind: "app", category: "app", tags: ["installers", "installer"] }), ["installer"]);
     assert.deepEqual(canonicalSubcategories({ kind: "app", category: "learning", tags: ["education"] }), ["learning"]);
     assert.deepEqual(canonicalSubcategories({ kind: "runtime", category: "app", tags: ["installer"] }), []);
+    // Object.prototype keys must resolve as plain string subcategories rather than inherited properties
+    assert.deepEqual(
+      canonicalSubcategories({
+        kind: "app",
+        category: "app",
+        tags: ["__proto__", "constructor", "toString", "valueOf", "installers"],
+      }),
+      ["__proto__", "constructor", "tostring", "valueof", "installer"],
+    );
+    const ctorBinder = sqlBinder();
+    const ctorSql = subcategoryConditionSql("constructor", ctorBinder.bind, "g");
+    assert.match(ctorSql, /COALESCE\(g\.tags/);
+    assert.deepEqual(ctorBinder.params, [["constructor"]]);
+    const protoBinder = sqlBinder();
+    subcategoryConditionSql("__proto__", protoBinder.bind, "g");
+    assert.deepEqual(protoBinder.params, [["__proto__"]]);
     assert.deepEqual(stringArray('["assets.scan","store.install"]'), ["assets.scan", "store.install"]);
     assert.equal(parseSlugFilter("installer"), "installer");
     assert.equal(parseSlugFilter("bad_slug!"), "invalid");

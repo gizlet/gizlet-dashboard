@@ -612,6 +612,20 @@ describe("registry atomic security regressions (PGlite)", () => {
         const res = await req(bad);
         assert.equal(res.status, 400, `expected 400 for ${bad}`);
       }
+
+      // Object.prototype key names in tags or ?subcategory= do not leak inherited properties
+      await pg.pool.query(
+        `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, category, platform, tags, permissions, latest_tag, stable_tag, version, visibility, publish, awesome, hero, flame, created_at, updated_at, checked_at)
+         VALUES ('github.com/gizlet/proto-tags', 'gizlet', 'proto-tags', 'io.gizlet.proto-tags', 'Proto Tags', 'app', 'app', 'native', ARRAY['__proto__','constructor']::text[], ARRAY[]::text[], 'v1.0.0', 'v1.0.0', '1.0.0', 'listed', true, false, false, 10, $1, $1, $1)`,
+        [now],
+      );
+      const ctorRes = await req("/api/v1/gizlets?subcategory=constructor");
+      assert.equal(ctorRes.status, 200);
+      const ctorBody = (await ctorRes.json()) as {
+        gizlets: { repo: string; subcategories: unknown[] }[];
+      };
+      assert.deepEqual(ctorBody.gizlets.map((g) => g.repo), ["github.com/gizlet/proto-tags"]);
+      assert.deepEqual(ctorBody.gizlets[0]?.subcategories, ["__proto__", "constructor"]);
     } finally {
       await pg.close();
     }
