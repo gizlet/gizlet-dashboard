@@ -400,6 +400,92 @@ export function QualityOverviewPanel({
   const [resolution, setResolution] = React.useState("");
   const [accepted, setAccepted] = React.useState(true);
   const canWrite = session.abilities.releases_write;
+  const isAdmin = session.roles.includes("admin");
+  const [backfillState, setBackfillState] = React.useState<{ running: boolean; done: number; summary: string | null }>({
+    running: false,
+    done: 0,
+    summary: null,
+  });
+  const [refitPreview, setRefitPreview] = React.useState<{
+    rules_version: number;
+    total: number;
+    changed: number;
+    used_facts: number;
+    used_legacy: number;
+    avg_before: number;
+    avg_after: number;
+    before_distribution: Record<string, number>;
+    after_distribution: Record<string, number>;
+  } | null>(null);
+  const [refitBusy, setRefitBusy] = React.useState(false);
+
+  const runBackfillAll = async () => {
+    setBackfillState({ running: true, done: 0, summary: null });
+    let afterSeq = 0;
+    let totalBackfilled = 0;
+    let totalSkipped = 0;
+    let totalFailed = 0;
+    try {
+      while (true) {
+        const res = await apiFetch<{
+          scanned: number;
+          backfilled: number;
+          skipped: number;
+          failed: number;
+          next_after_seq: number | null;
+        }>("/api/v1/quality/firefly-backfill-facts", {
+          method: "POST",
+          body: { limit: 25, after_seq: afterSeq, only_missing: true },
+        });
+        totalBackfilled += res.backfilled;
+        totalSkipped += res.skipped;
+        totalFailed += res.failed;
+        setBackfillState({ running: true, done: totalBackfilled + totalSkipped + totalFailed, summary: null });
+        if (!res.next_after_seq) break;
+        afterSeq = res.next_after_seq;
+      }
+      const msg = t("quality.fireflyBackfillDone", { backfilled: totalBackfilled, skipped: totalSkipped, failed: totalFailed });
+      setBackfillState({ running: false, done: totalBackfilled + totalSkipped + totalFailed, summary: msg });
+      toast(msg);
+      void qc.invalidateQueries({ queryKey: ["quality-firefly-rules"] });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : t("quality.fireflyRefitFailed");
+      setBackfillState((prev) => ({ ...prev, running: false, summary: msg }));
+      toast(msg, "error");
+    }
+  };
+
+  const runRefit = async (dryRun: boolean) => {
+    setRefitBusy(true);
+    try {
+      const res = await apiFetch<{
+        rules_version: number;
+        total: number;
+        changed: number;
+        used_facts: number;
+        used_legacy: number;
+        avg_before: number;
+        avg_after: number;
+        before_distribution: Record<string, number>;
+        after_distribution: Record<string, number>;
+      }>("/api/v1/quality/firefly-recompute", { method: "POST", body: { dry_run: dryRun } });
+      if (dryRun) {
+        setRefitPreview(res);
+      } else {
+        setRefitPreview(res);
+        toast(t("quality.fireflyRefitDone", { changed: res.changed, total: res.total, avgBefore: res.avg_before, avgAfter: res.avg_after }));
+        void qc.invalidateQueries({ queryKey: ["quality-stats"] });
+        void qc.invalidateQueries({ queryKey: ["quality-rank-preview"] });
+        void qc.invalidateQueries({ queryKey: ["quality-jobs"] });
+        void qc.invalidateQueries({ queryKey: ["quality-job-detail"] });
+        void qc.invalidateQueries({ queryKey: ["quality-firefly-rules"] });
+      }
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("quality.fireflyRefitFailed"), "error");
+    } finally {
+      setRefitBusy(false);
+    }
+  };
 
   const stats = useQuery({ queryKey: ["quality-stats"], queryFn: () => apiFetch<Stats>("/api/v1/quality/stats"), refetchInterval: 30_000 });
   const appeals = useQuery({
@@ -561,10 +647,50 @@ export function QualityOverviewPanel({
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
-          <div className="text-[11px] text-muted-foreground">
-            {t("quality.fireflyRulesApiHint")}
-            {fireflyRules.data?.updated_at ? ` · ${formatRelative(fireflyRules.data.updated_at, locale)}` : ""}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <span>
+              {t("quality.fireflyRulesApiHint")}
+              {fireflyRules.data?.updated_at ? ` · ${formatRelative(fireflyRules.data.updated_at, locale)}` : ""}
+            </span>
+            {isAdmin && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="outline" disabled={backfillState.running || refitBusy} onClick={() => void runBackfillAll()}>
+                  <RefreshCw className={`h-3.5 w-3.5 ${backfillState.running ? "animate-spin" : ""}`} />
+                  {backfillState.running ? t("quality.fireflyBackfilling", { done: backfillState.done }) : t("quality.fireflyBackfill")}
+                </Button>
+                <Button size="sm" variant="outline" disabled={backfillState.running || refitBusy} onClick={() => void runRefit(true)}>
+                  {t("quality.fireflyPreviewRefit")}
+                </Button>
+                <Button size="sm" variant="default" disabled={backfillState.running || refitBusy} onClick={() => void runRefit(false)}>
+                  {t("quality.fireflyApplyRefit")}
+                </Button>
+              </div>
+            )}
           </div>
+          {backfillState.summary && (
+            <div className="rounded-md border border-border bg-muted/20 px-3 py-2 font-mono text-[11px]">
+              {backfillState.summary}
+            </div>
+          )}
+          {refitPreview && (
+            <div className="space-y-1.5 rounded-md border border-border bg-muted/20 px-3 py-2 font-mono text-[11px]">
+              <div>
+                {t("quality.fireflyPreviewTitle", {
+                  version: refitPreview.rules_version,
+                  changed: refitPreview.changed,
+                  total: refitPreview.total,
+                  avgBefore: refitPreview.avg_before,
+                  avgAfter: refitPreview.avg_after,
+                  usedFacts: refitPreview.used_facts,
+                  usedLegacy: refitPreview.used_legacy,
+                })}
+              </div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                <span>Before: {["A+", "A", "B", "C", "D", "F"].map((g) => `${g}=${refitPreview.before_distribution[g] ?? 0}`).join(" ")}</span>
+                <span>After: {["A+", "A", "B", "C", "D", "F"].map((g) => `${g}=${refitPreview.after_distribution[g] ?? 0}`).join(" ")}</span>
+              </div>
+            </div>
+          )}
           <Table>
             <thead>
               <tr>
