@@ -27,6 +27,7 @@ export interface AuditEntryInput {
     | "session"
     | "quality_job"
     | "quality_appeal"
+    | "quality_formula"
     | "scan_job";
   targetId: string;
   before?: unknown;

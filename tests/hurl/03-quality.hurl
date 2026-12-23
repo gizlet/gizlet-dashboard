@@ -158,3 +158,63 @@ Content-Type: application/json
 HTTP 400
 [Asserts]
 jsonpath "$.error.code" == "bad_request"
+
+# Formula endpoint requires auth and supports API-driven updates with audit trail.
+GET {{base}}/api/v1/quality/formula
+HTTP 401
+
+GET {{base}}/api/v1/quality/formula
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.version" == 1
+jsonpath "$.mode" == "weighted_mean_renorm"
+jsonpath "$.tracks" count == 3
+
+PUT {{base}}/api/v1/quality/formula
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"tracks":[{"track":"firefly","weight":0,"enabled":true},{"track":"deep_ai","weight":0,"enabled":true},{"track":"device_perf","weight":0,"enabled":true}]}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+PUT {{base}}/api/v1/quality/formula
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"rank_factor_base":0.6,"rank_factor_span":0.4,"tracks":[{"track":"firefly","weight":0.4},{"track":"deep_ai","weight":0.4},{"track":"device_perf","weight":0.2}]}
+HTTP 200
+[Asserts]
+jsonpath "$.version" == 2
+jsonpath "$.rank_factor_base" == 0.6
+jsonpath "$.rank_factor_span" == 0.4
+
+GET {{base}}/api/v1/audit-logs?action=quality.formula.update&target_id=default
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs" count >= 1
+
+# Enqueueing a pull track stays queued without pushing to the Firefly queue.
+POST {{base}}/api/v1/quality/releases/github.com/gizlet/overeaten/v1.4.2/score
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"file":"overeaten-arm64.gzl","revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","dry_run":false,"track":"deep_ai"}
+HTTP 202
+[Captures]
+deep_ai_id: jsonpath "$.job.id"
+[Asserts]
+jsonpath "$.job.track" == "deep_ai"
+jsonpath "$.job.judger_name" == "DeepAI"
+jsonpath "$.delivery" == "pull"
+
+GET {{base}}/api/v1/quality/jobs?track=deep_ai
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.jobs" count == 1
+jsonpath "$.jobs[0].id" == "{{deep_ai_id}}"
+jsonpath "$.jobs[0].track" == "deep_ai"
