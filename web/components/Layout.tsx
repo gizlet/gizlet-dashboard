@@ -4,7 +4,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   BarChart3,
-  ClipboardCheck,
   ExternalLink,
   FileText,
   Gamepad2,
@@ -50,8 +49,7 @@ const NAV_GROUPS: { labelKey: I18nKey; items: NavItem[] }[] = [
     items: [
       { to: "/gizlets", labelKey: "nav.gizlets", keywords: "gizlets featured store 应用 精选", icon: Package, visible: (s) => s.abilities.gizlets },
       { to: "/releases", labelKey: "nav.releases", keywords: "releases scans mirror 发布 扫描", icon: ShieldCheck, visible: (s) => s.abilities.releases_read },
-      { to: "/queues", labelKey: "nav.queues", keywords: "queues backlog mirror scan firefly deep_ai device_perf 队列 积压 任务", icon: ListChecks, visible: (s) => s.abilities.releases_read || s.abilities.quality },
-      { to: "/quality", labelKey: "nav.quality", keywords: "quality judge queue score review 质量 评分 队列", icon: ClipboardCheck, visible: (s) => s.abilities.quality },
+      { to: "/queues", labelKey: "nav.queues", keywords: "queues quality backlog mirror scan firefly deep_ai device_perf judge score review formula appeal 队列 质量 评分 公式 申诉 积压 任务", icon: ListChecks, visible: (s) => s.abilities.releases_read || s.abilities.quality },
       { to: "/blog", labelKey: "nav.blog", keywords: "blog cms posts 博客 文章", icon: FileText, visible: (s) => s.abilities.blog },
     ],
   },
@@ -77,7 +75,6 @@ const ROUTE_TITLE_KEYS: Record<string, I18nKey> = {
   "/gizlets": "nav.gizlets",
   "/releases": "nav.releases",
   "/queues": "nav.queues",
-  "/quality": "nav.quality",
   "/blog": "nav.blog",
   "/moderation": "nav.moderation",
   "/handhelds": "nav.handhelds",
