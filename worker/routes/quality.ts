@@ -521,8 +521,14 @@ qualityRoutes.put("/api/v1/quality/firefly-rules", (c) =>
 
 qualityRoutes.post("/api/v1/quality/firefly-recompute", (c) =>
   withStaff(c, { role: "admin" }, async (actor, pool) => {
-    const body = (await c.req.json().catch(() => ({}))) as { dry_run?: unknown } | null;
-    const dryRun = body?.dry_run === true;
+    const body = (await c.req.json().catch(() => null)) as { dry_run?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return apiError(c, 400, "bad_request", "JSON object body is required");
+    }
+    if (body.dry_run !== undefined && typeof body.dry_run !== "boolean") {
+      return apiError(c, 400, "bad_request", "dry_run must be a boolean");
+    }
+    const dryRun = body.dry_run === true;
     if (dryRun) {
       const cfg = await readFireflyRules(pool);
       const summary = await runFireflyRecompute(pool, cfg.rules, cfg.version, true);

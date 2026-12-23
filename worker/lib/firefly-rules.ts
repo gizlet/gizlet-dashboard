@@ -468,7 +468,14 @@ export function reweightLegacyFireflyFindings(
     let ded = 0;
     if (sev === "issue" && !deducted.has(f.rule)) {
       deducted.add(f.rule);
-      ded = rule.deduction;
+      const severeDed = f.rule === "Q201" ? paramNum(rule, "severe_deduction", rule.deduction) : rule.deduction;
+      const isSevereSize =
+        f.rule === "Q201" &&
+        typeof f.deduction === "number" &&
+        Number.isFinite(f.deduction) &&
+        f.deduction > rule.deduction &&
+        f.deduction >= severeDed;
+      ded = isSevereSize ? Math.max(rule.deduction, severeDed) : rule.deduction;
       total += ded;
     }
     out.push({

@@ -16,6 +16,8 @@ function buildStoredZip(files: Array<{ name: string; content: string }>): Uint8A
     const lv = new DataView(lh.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
+    lv.setUint32(18, dataBytes.length, true);
+    lv.setUint32(22, dataBytes.length, true);
     lv.setUint16(26, nameBytes.length, true);
     lh.set(nameBytes, 30);
     lh.set(dataBytes, 30 + nameBytes.length);
@@ -26,6 +28,8 @@ function buildStoredZip(files: Array<{ name: string; content: string }>): Uint8A
     cv.setUint32(0, 0x02014b50, true);
     cv.setUint16(4, 20, true);
     cv.setUint16(6, 20, true);
+    cv.setUint32(20, dataBytes.length, true);
+    cv.setUint32(24, dataBytes.length, true);
     cv.setUint16(28, nameBytes.length, true);
     cv.setUint32(42, offset, true);
     ch.set(nameBytes, 46);
@@ -67,6 +71,14 @@ test("legacy recompute restores deductions after disable then re-enable via meta
   const afterReenable = reweightLegacyFireflyFindings(originalFindings, DEFAULT_FIREFLY_RULES);
   assert.equal(afterReenable.score, 75); // Q401 = 20 + Q405 = 5
   assert.equal(afterReenable.findings.some((f) => f.rule === "Q405" && f.deduction === 5), true);
+
+  // Preserve Q201 severe-size deduction tier on legacy findings.
+  const severeLegacy = reweightLegacyFireflyFindings(
+    [{ rule: "Q201", severity: "issue", deduction: 30, evidence: ">1024 MB", fix: "shrink" }],
+    DEFAULT_FIREFLY_RULES,
+  );
+  assert.equal(severeLegacy.score, 70);
+  assert.equal(severeLegacy.findings[0]?.deduction, 30);
 });
 
 test("zip-facts preserves full paths >160 chars so distinct entries are not flagged duplicate and keeps .dll clean", async () => {

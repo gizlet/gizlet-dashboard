@@ -202,17 +202,17 @@ export async function inspectZipFactsForBackfill(
 ): Promise<FireflyFacts> {
   const entries = await readDirectory(env.BUCKET, input.object, input.size);
   const manifestEntry = entries.find((e) => e.name === "manifest.json");
+  if (!manifestEntry) throw new Error("manifest_missing");
+  if (manifestEntry.size > MAX_MANIFEST_BYTES) throw new Error("manifest_too_large");
+  const raw = await readEntryText(env.BUCKET, input.object, manifestEntry, MAX_MANIFEST_BYTES);
+  if (!raw) throw new Error("manifest_unreadable");
   let manifest: Record<string, unknown> | null = null;
-  if (manifestEntry) {
-    const raw = await readEntryText(env.BUCKET, input.object, manifestEntry, MAX_MANIFEST_BYTES);
-    if (raw) {
-      try {
-        manifest = obj(JSON.parse(raw));
-      } catch {
-        manifest = null;
-      }
-    }
+  try {
+    manifest = obj(JSON.parse(raw));
+  } catch {
+    throw new Error("manifest_invalid_json");
   }
+  if (!manifest) throw new Error("manifest_invalid_object");
   const textFiles: Record<string, string> = {};
   let usedText = 0;
   let textCount = 0;

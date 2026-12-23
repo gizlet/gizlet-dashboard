@@ -245,6 +245,15 @@ POST {{base}}/api/v1/quality/firefly-recompute
 Cookie: {{quality_cookie}}
 Origin: {{origin}}
 Content-Type: application/json
+{"dry_run":"true"}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+POST {{base}}/api/v1/quality/firefly-recompute
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
 {"dry_run":true}
 HTTP 200
 [Asserts]
