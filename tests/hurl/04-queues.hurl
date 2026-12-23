@@ -33,6 +33,14 @@ jsonpath "$.queues[4].mode" == "pull"
 jsonpath "$.queues[0].queued" isInteger
 jsonpath "$.queues[2].backlog" isInteger
 jsonpath "$.queues[2].active_jobs" isCollection
+jsonpath "$.throughput_24h" count == 24
+jsonpath "$.throughput_24h[0].hour" isString
+jsonpath "$.throughput_24h[0].mirror" isInteger
+jsonpath "$.throughput_24h[0].scan" isInteger
+jsonpath "$.throughput_24h[0].firefly" isInteger
+jsonpath "$.throughput_24h[0].deep_ai" isInteger
+jsonpath "$.throughput_24h[0].device_perf" isInteger
+jsonpath "$.throughput_24h[0].failed" isInteger
 
 # Marking a ready release clean counts toward scan completed_24h using scan_report.scanned_at.
 POST {{base}}/api/v1/dev/user
