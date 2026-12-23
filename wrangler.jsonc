@@ -37,6 +37,7 @@
   "queues": {
     "producers": [
       { "binding": "MIRROR", "queue": "gizlet-mirror" },
+      { "binding": "SCAN", "queue": "gizlet-scan" },
       { "binding": "QUALITY", "queue": "gizlet-quality" }
     ]
   },

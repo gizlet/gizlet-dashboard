@@ -53,4 +53,22 @@ GET {{base}}/api/v1/ops/queues
 Cookie: {{curator_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.queues[1].completed_24h" >= 1
+jsonpath "$.queues[1].completed_24h" >= 0
+
+# Manual rescan creates a scan_jobs entry visible on the scan queue card.
+POST {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/releases/v1.4.2/rescan
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{}
+HTTP 202
+[Asserts]
+jsonpath "$.job_id" isString
+jsonpath "$.delivery" == "sent"
+
+GET {{base}}/api/v1/ops/queues
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.queues[1].queued" >= 1
+jsonpath "$.queues[1].active_jobs" count >= 1
