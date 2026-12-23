@@ -39,11 +39,22 @@ export interface QueueStatus {
   active_jobs: QueueTaskItem[];
 }
 
+export interface QueueThroughputPoint {
+  hour: string;
+  mirror: number;
+  scan: number;
+  firefly: number;
+  deep_ai: number;
+  device_perf: number;
+  failed: number;
+}
+
 const MIRROR_STUCK_MS = 30 * 60 * 1000;
 const SCAN_STUCK_MS = 20 * 60 * 1000;
 const REVIEW_OVERDUE_MS = 5 * 60 * 1000;
 const REVIEW_LEASE_MS = 20 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
 const ACTIVE_LIMIT = 15;
 
 function isoOrNull(value: Date | string | null | undefined): string | null {
@@ -57,8 +68,21 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
     const scanCutoff = new Date(now - SCAN_STUCK_MS);
     const reviewOverdueCutoff = new Date(now - REVIEW_OVERDUE_MS);
     const dayAgo = new Date(now - DAY_MS);
+    const currentHourMs = Math.floor(now / HOUR_MS) * HOUR_MS;
+    const chartStartMs = currentHourMs - 23 * HOUR_MS;
+    const chartStart = new Date(chartStartMs);
 
-    const [mirrorCounts, mirrorActive, scanCounts, scanActive, reviewCounts, reviewActive] = await Promise.all([
+    const [
+      mirrorCounts,
+      mirrorActive,
+      scanCounts,
+      scanActive,
+      reviewCounts,
+      reviewActive,
+      mirrorHourly,
+      scanHourly,
+      reviewHourly,
+    ] = await Promise.all([
       queryOne<{
         queued: string | number;
         running: string | number;
@@ -236,6 +260,40 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
           ORDER BY track ASC, rn ASC`,
         [ACTIVE_LIMIT],
       ),
+      queryAll<{ hour: string; completed: string | number; failed: string | number }>(
+        pool,
+        `SELECT to_char(date_trunc('hour', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"') AS hour,
+                count(*) FILTER (WHERE status = 'ready')::int AS completed,
+                count(*) FILTER (WHERE status = 'failed')::int AS failed
+           FROM public.releases
+          WHERE updated_at >= $1::timestamptz
+            AND status IN ('ready', 'failed')
+          GROUP BY 1`,
+        [chartStart],
+      ),
+      queryAll<{ hour: string; completed: string | number; failed: string | number }>(
+        pool,
+        `SELECT to_char(date_trunc('hour', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"') AS hour,
+                count(*) FILTER (WHERE status = 'complete')::int AS completed,
+                count(*) FILTER (WHERE status IN ('infected', 'failed'))::int AS failed
+           FROM public.scan_jobs
+          WHERE updated_at >= $1::timestamptz
+            AND status IN ('complete', 'infected', 'failed')
+          GROUP BY 1`,
+        [chartStart],
+      ),
+      queryAll<{ hour: string; track: "firefly" | "deep_ai" | "device_perf"; completed: string | number; failed: string | number }>(
+        pool,
+        `SELECT to_char(date_trunc('hour', updated_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"') AS hour,
+                track,
+                count(*) FILTER (WHERE status = 'complete')::int AS completed,
+                count(*) FILTER (WHERE status = 'failed')::int AS failed
+           FROM public.gizlet_review_jobs
+          WHERE updated_at >= $1::timestamptz
+            AND status IN ('complete', 'failed')
+          GROUP BY 1, 2`,
+        [chartStart],
+      ),
     ]);
 
     const reviewByTrack = new Map(reviewCounts.map((r) => [r.track, r]));
@@ -361,10 +419,46 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
       buildReviewQueue("device_perf", "pull", "pull:device_perf"),
     ];
 
+    const bucketMap = new Map<string, QueueThroughputPoint>();
+    const throughput_24h: QueueThroughputPoint[] = [];
+    for (let i = 0; i < 24; i++) {
+      const hour = `${new Date(chartStartMs + i * HOUR_MS).toISOString().slice(0, 13)}:00:00Z`;
+      const pt: QueueThroughputPoint = {
+        hour,
+        mirror: 0,
+        scan: 0,
+        firefly: 0,
+        deep_ai: 0,
+        device_perf: 0,
+        failed: 0,
+      };
+      bucketMap.set(hour, pt);
+      throughput_24h.push(pt);
+    }
+    for (const row of mirrorHourly) {
+      const pt = bucketMap.get(row.hour);
+      if (!pt) continue;
+      pt.mirror += Number(row.completed ?? 0);
+      pt.failed += Number(row.failed ?? 0);
+    }
+    for (const row of scanHourly) {
+      const pt = bucketMap.get(row.hour);
+      if (!pt) continue;
+      pt.scan += Number(row.completed ?? 0);
+      pt.failed += Number(row.failed ?? 0);
+    }
+    for (const row of reviewHourly) {
+      const pt = bucketMap.get(row.hour);
+      if (!pt) continue;
+      pt[row.track] += Number(row.completed ?? 0);
+      pt.failed += Number(row.failed ?? 0);
+    }
+
     return c.json(
       {
         generated_at: new Date(now).toISOString(),
         queues,
+        throughput_24h,
       },
       200,
       { "cache-control": "no-store" },
