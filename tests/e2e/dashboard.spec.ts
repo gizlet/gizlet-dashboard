@@ -200,12 +200,16 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
 
     await page.goto("/quality");
-    await expect(page.getByRole("heading", { name: "Quality queue" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Scoring jobs" })).toBeVisible();
+    await expect(page).toHaveURL(/\/queues\?tab=quality$/);
+    await expect(page.getByRole("heading", { name: "Pipeline Queues" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Composite formula & track weights" })).toBeVisible();
+    await page.getByRole("tab", { name: /^Firefly/ }).click();
+    await expect(page).toHaveURL(/\/queues\?tab=firefly$/);
+    await expect(page.getByRole("heading", { name: "Firefly Judge" })).toBeVisible();
     await expect(page.getByPlaceholder("Search repo, tag, package, ID")).toBeVisible();
     await page.getByRole("button", { name: "中文", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "质量评分队列" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "评分任务" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "五路队列监控" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Firefly 初筛" })).toBeVisible();
 
     await page.getByRole("button", { name: "发布与安全扫描", exact: true }).click();
     await expect(page.getByRole("heading", { name: "发布版本、镜像队列与安全扫描" })).toBeVisible();
