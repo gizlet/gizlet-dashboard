@@ -28,6 +28,7 @@ export interface AuditEntryInput {
     | "quality_job"
     | "quality_appeal"
     | "quality_formula"
+    | "firefly_rules"
     | "scan_job";
   targetId: string;
   before?: unknown;

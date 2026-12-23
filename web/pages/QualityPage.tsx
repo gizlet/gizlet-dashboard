@@ -409,6 +409,26 @@ export function QualityOverviewPanel({
   });
   const ranking = useQuery({ queryKey: ["quality-rank-preview"], queryFn: () => apiFetch<{ rows: RankRow[] }>("/api/v1/quality/rank-preview"), refetchInterval: 30_000 });
   const formula = useQuery({ queryKey: ["quality-formula"], queryFn: () => apiFetch<FormulaConfig>("/api/v1/quality/formula"), refetchInterval: 60_000 });
+  const fireflyRules = useQuery({
+    queryKey: ["quality-firefly-rules"],
+    queryFn: () =>
+      apiFetch<{
+        version: number;
+        updated_by: string | null;
+        updated_at: string | null;
+        facts_coverage: { total: number; with_facts: number };
+        rules: Array<{
+          rule: string;
+          category: string;
+          label: string;
+          description: string;
+          deduction: number;
+          enabled: boolean;
+          params: Record<string, number>;
+        }>;
+      }>("/api/v1/quality/firefly-rules"),
+    refetchInterval: 60_000,
+  });
 
   const resolve = useMutation({
     mutationFn: ({ id, accepted: value, text }: { id: string; accepted: boolean; text: string }) =>
@@ -448,6 +468,7 @@ export function QualityOverviewPanel({
             void appeals.refetch();
             void ranking.refetch();
             void formula.refetch();
+            void fireflyRules.refetch();
           }}
         >
           <RefreshCw className="h-3.5 w-3.5" /> {t("quality.refresh")}
@@ -513,6 +534,65 @@ export function QualityOverviewPanel({
                     <Td><Badge variant="outline" className="font-mono">{item.mode}</Badge></Td>
                     <Td className="font-mono text-xs">{item.weight.toFixed(2)}</Td>
                     <Td className="font-mono text-xs">{share.toFixed(1)}%</Td>
+                    <Td><Badge variant={item.enabled ? "success" : "outline"}>{item.enabled ? t("quality.enabled") : t("quality.disabled")}</Badge></Td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>{t("quality.fireflyRules")}</CardTitle>
+            <CardDescription>{t("quality.fireflyRulesDesc")}</CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="font-mono">
+              {t("quality.fireflyRulesCoverage", {
+                withFacts: fireflyRules.data?.facts_coverage.with_facts ?? 0,
+                total: fireflyRules.data?.facts_coverage.total ?? 0,
+              })}
+            </Badge>
+            <Badge variant="outline" className="font-mono">v{fireflyRules.data?.version ?? 1}</Badge>
+            <Badge variant="outline">{t("quality.formulaReadOnly")}</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="text-[11px] text-muted-foreground">
+            {t("quality.fireflyRulesApiHint")}
+            {fireflyRules.data?.updated_at ? ` · ${formatRelative(fireflyRules.data.updated_at, locale)}` : ""}
+          </div>
+          <Table>
+            <thead>
+              <tr>
+                <Th>{t("quality.col.rule")}</Th>
+                <Th>{t("quality.col.category")}</Th>
+                <Th>{t("quality.col.deduction")}</Th>
+                <Th>{t("quality.col.params")}</Th>
+                <Th>{t("quality.col.status")}</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {(fireflyRules.data?.rules ?? []).map((item) => {
+                const paramText = Object.entries(item.params ?? {})
+                  .map(([k, v]) => `${k}=${v}`)
+                  .join(", ");
+                return (
+                  <tr key={item.rule}>
+                    <Td>
+                      <div className="font-medium">
+                        <span className="font-mono">{item.rule}</span> · {item.label}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">{item.description}</div>
+                    </Td>
+                    <Td><Badge variant="outline" className="font-mono text-[10px]">{item.category}</Badge></Td>
+                    <Td className="font-mono text-xs">-{item.deduction}</Td>
+                    <Td className="max-w-xs truncate font-mono text-[11px] text-muted-foreground" title={paramText || undefined}>
+                      {paramText || "—"}
+                    </Td>
                     <Td><Badge variant={item.enabled ? "success" : "outline"}>{item.enabled ? t("quality.enabled") : t("quality.disabled")}</Badge></Td>
                   </tr>
                 );
