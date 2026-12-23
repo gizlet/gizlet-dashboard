@@ -9,7 +9,6 @@ import { AuthGuard } from "@/pages/AuthGuard";
 import { OverviewPage } from "@/pages/OverviewPage";
 import { GizletsPage } from "@/pages/GizletsPage";
 import { ReleasesPage } from "@/pages/ReleasesPage";
-import { QualityPage } from "@/pages/QualityPage";
 import { QueuesPage } from "@/pages/QueuesPage";
 import { BlogPage } from "@/pages/BlogPage";
 import { ModerationPage } from "@/pages/ModerationPage";
@@ -89,7 +88,13 @@ function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: (
         />
         <Route
           path="/quality"
-          element={session.abilities.quality ? <QualityPage session={session} /> : <Navigate to="/overview" replace />}
+          element={
+            session.abilities.quality ? (
+              <Navigate to="/queues?tab=quality" replace />
+            ) : (
+              <Navigate to="/overview" replace />
+            )
+          }
         />
         <Route
           path="/blog"

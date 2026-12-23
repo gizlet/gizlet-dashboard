@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { listAuditLogs, writeAudit } from "../audit.ts";
-import { queryAll, queryExec, queryOne, toMs } from "../lib/pg.ts";
+import { asJson, queryAll, queryExec, queryOne, sqlBinder, toMs } from "../lib/pg.ts";
 import { readPlatformReleases } from "../lib/releases-r2.ts";
 import { queryStatusProbes, summarizeHostProbes, summarizeRegionalProbes } from "../lib/probes.ts";
 
@@ -365,6 +365,174 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
       {
         generated_at: new Date(now).toISOString(),
         queues,
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
+  }),
+);
+
+const MIRROR_STATUSES = ["pending", "mirroring", "checking", "scanning", "quarantined", "ready", "failed"] as const;
+const SCAN_STATUSES = ["queued", "running", "retry", "complete", "quarantined", "infected", "failed", "stale"] as const;
+
+opsRoutes.get("/api/v1/ops/queues/mirror", (c) =>
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
+    const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+    const status = (c.req.query("status") ?? "").trim();
+    const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "25", 10) || 25));
+    const offset = Math.min(100_000, Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0));
+    const where: string[] = [];
+    const { params, bind } = sqlBinder();
+    if (status && (MIRROR_STATUSES as readonly string[]).includes(status)) {
+      where.push(`r.status = ${bind(status)}`);
+    }
+    if (q) {
+      const needle = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
+      where.push(`(lower(r.repo) LIKE ${needle} ESCAPE '\\' OR lower(r.tag) LIKE ${needle} ESCAPE '\\' OR lower(coalesce(r.error, '')) LIKE ${needle} ESCAPE '\\')`);
+    }
+    const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const now = Date.now();
+    const rows = await queryAll<{
+      repo: string;
+      tag: string;
+      revision: number;
+      status: string;
+      source: string;
+      error: string | null;
+      warnings: unknown;
+      mirrored: boolean;
+      scan: string | null;
+      updated_at: Date | string;
+    }>(
+      pool,
+      `SELECT r.repo, r.tag, r.revision, r.status, r.source, r.error, r.warnings, r.mirrored, r.scan, r.updated_at
+         FROM public.releases r
+         ${filter}
+        ORDER BY r.updated_at DESC, r.repo ASC, r.tag ASC, r.revision DESC
+        LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
+      params,
+    );
+    const more = rows.length > limit;
+    const items = rows.slice(0, limit).map((r) => ({
+      repo: r.repo,
+      tag: r.tag,
+      revision: Number(r.revision),
+      status: r.status,
+      source: r.source,
+      error: r.error,
+      warnings: asJson<string[]>(r.warnings, []),
+      mirrored: Boolean(r.mirrored),
+      scan: r.scan,
+      updated_at: new Date(r.updated_at).toISOString(),
+      stuck:
+        ["pending", "mirroring", "checking"].includes(r.status) &&
+        now - toMs(r.updated_at) >= MIRROR_STUCK_MS,
+    }));
+    return c.json(
+      {
+        items,
+        more,
+        limit,
+        offset,
+        next_offset: more ? offset + limit : null,
+        previous_offset: offset > 0 ? Math.max(0, offset - limit) : null,
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
+  }),
+);
+
+opsRoutes.get("/api/v1/ops/queues/scan", (c) =>
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
+    const q = (c.req.query("q") ?? "").trim().slice(0, 100);
+    const status = (c.req.query("status") ?? "").trim();
+    const mode = (c.req.query("mode") ?? "").trim();
+    const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "25", 10) || 25));
+    const offset = Math.min(100_000, Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0));
+    const where: string[] = [];
+    const { params, bind } = sqlBinder();
+    if (status && (SCAN_STATUSES as readonly string[]).includes(status)) {
+      where.push(`s.status = ${bind(status)}`);
+    }
+    if (mode === "shadow" || mode === "enforce") {
+      where.push(`s.mode = ${bind(mode)}`);
+    }
+    if (q) {
+      const needle = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
+      where.push(
+        `(lower(s.repo) LIKE ${needle} ESCAPE '\\' OR lower(s.tag) LIKE ${needle} ESCAPE '\\' OR lower(s.id) LIKE ${needle} ESCAPE '\\' OR lower(coalesce(s.error, '')) LIKE ${needle} ESCAPE '\\' OR lower(coalesce(s.worker_id, '')) LIKE ${needle} ESCAPE '\\' OR lower(coalesce(s.defs_version, '')) LIKE ${needle} ESCAPE '\\')`,
+      );
+    }
+    const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const now = Date.now();
+    const rows = await queryAll<{
+      id: string;
+      seq: number | string;
+      repo: string;
+      tag: string;
+      revision: number;
+      mode: string;
+      status: string;
+      stage: string | null;
+      attempts: number;
+      worker_id: string | null;
+      defs_version: string | null;
+      error: string | null;
+      report_json: unknown;
+      created_at: Date | string;
+      started_at: Date | string | null;
+      finished_at: Date | string | null;
+      updated_at: Date | string;
+      available_at: Date | string | null;
+      lease_expires_at: Date | string | null;
+    }>(
+      pool,
+      `SELECT s.id, s.seq, s.repo, s.tag, s.revision, s.mode, s.status, s.stage, s.attempts,
+              s.worker_id, s.defs_version, s.error, s.report_json, s.created_at, s.started_at,
+              s.finished_at, s.updated_at, s.available_at, s.lease_expires_at
+         FROM public.scan_jobs s
+         ${filter}
+        ORDER BY s.seq DESC
+        LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
+      params,
+    );
+    const more = rows.length > limit;
+    const items = rows.slice(0, limit).map((r) => {
+      const leaseMs = r.lease_expires_at ? toMs(r.lease_expires_at) : toMs(r.updated_at) + SCAN_STUCK_MS;
+      return {
+        id: r.id,
+        seq: Number(r.seq),
+        repo: r.repo,
+        tag: r.tag,
+        revision: Number(r.revision),
+        mode: r.mode,
+        status: r.status,
+        stage: r.stage,
+        attempts: Number(r.attempts ?? 0),
+        worker_id: r.worker_id,
+        defs_version: r.defs_version,
+        error: r.error,
+        report: r.report_json === null || r.report_json === undefined
+          ? null
+          : asJson<Record<string, unknown> | null>(r.report_json, null),
+        created_at: new Date(r.created_at).toISOString(),
+        started_at: isoOrNull(r.started_at),
+        finished_at: isoOrNull(r.finished_at),
+        updated_at: new Date(r.updated_at).toISOString(),
+        available_at: isoOrNull(r.available_at),
+        lease_expires_at: isoOrNull(r.lease_expires_at),
+        stuck: r.status === "running" && leaseMs < now,
+      };
+    });
+    return c.json(
+      {
+        items,
+        more,
+        limit,
+        offset,
+        next_offset: more ? offset + limit : null,
+        previous_offset: offset > 0 ? Math.max(0, offset - limit) : null,
       },
       200,
       { "cache-control": "no-store" },

@@ -72,3 +72,37 @@ HTTP 200
 [Asserts]
 jsonpath "$.queues[1].queued" >= 1
 jsonpath "$.queues[1].active_jobs" count >= 1
+
+# Paginated mirror & scan queue record lists enforce curator auth and support filters.
+GET {{base}}/api/v1/ops/queues/mirror
+HTTP 401
+
+GET {{base}}/api/v1/ops/queues/scan
+HTTP 401
+
+GET {{base}}/api/v1/ops/queues/mirror?limit=1&offset=0
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.limit" == 1
+jsonpath "$.offset" == 0
+jsonpath "$.items[0].repo" isString
+jsonpath "$.items[0].status" isString
+
+GET {{base}}/api/v1/ops/queues/mirror?q=overeaten&status=ready
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count >= 1
+jsonpath "$.items[0].repo" == "github.com/gizlet/overeaten"
+
+GET {{base}}/api/v1/ops/queues/scan?limit=1&offset=0&status=queued
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.limit" == 1
+jsonpath "$.offset" == 0
+jsonpath "$.items[0].status" == "queued"
+jsonpath "$.items[0].mode" == "shadow"
