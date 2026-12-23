@@ -3,6 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import {
+  formatProbeHostLabel,
+  type ProbeHostSummaryDto,
+  type RegionalProbeSeriesDto,
+} from "@/lib/probes";
 import { formatBytes, formatDateTime, formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -26,13 +31,8 @@ interface OpsHealthResponse {
     deleted_gizlets_pending_purge: number;
   };
   cloud_bucket: { reachable: boolean; has_objects: boolean };
-  regions: {
-    host: string;
-    country: string;
-    uptime_pct: number | null;
-    avg_latency_ms: number | null;
-    hours: { hour: string; status: "ok" | "partial" | "down" | "empty"; latency_ms: number | null }[];
-  }[];
+  hosts?: ProbeHostSummaryDto[];
+  regions: RegionalProbeSeriesDto[];
 }
 
 interface AuditLogItem {
@@ -257,46 +257,142 @@ export function OpsPage({ session }: { session: SessionInfo }) {
                       <CardDescription>{t("ops.health.probesDesc")}</CardDescription>
                     </div>
                   </CardHeader>
-                  <CardContent className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {(healthData?.regions ?? []).map((r) => (
-                      <div
-                        key={`${r.host}-${r.country}`}
-                        className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-sidebar p-3.5"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="truncate font-mono font-semibold">
-                            {r.host} · {r.country}
-                          </span>
-                          <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
-                            <span>{r.avg_latency_ms !== null ? `${r.avg_latency_ms}ms` : "—"}</span>
-                            <Badge
-                              variant={
-                                r.uptime_pct === null ? "default" : r.uptime_pct >= 99 ? "success" : "warning"
-                              }
-                            >
-                              {r.uptime_pct !== null ? `${r.uptime_pct}%` : t("common.noData")}
-                            </Badge>
-                          </div>
+                  <CardContent className="flex flex-col gap-5">
+                    {(healthData?.hosts ?? []).length > 0 && (
+                      <div className="flex flex-col gap-2.5">
+                        <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                          {t("ops.health.serverLiveness")}
                         </div>
-                        <div className="grid grid-cols-24 gap-0.5">
-                          {r.hours.map((h) => (
-                            <div
-                              key={h.hour}
-                              title={`${formatDateTime(h.hour)} · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
-                              className={`h-5 rounded-[2px] ${
-                                h.status === "ok"
-                                  ? "bg-emerald-500"
-                                  : h.status === "partial"
-                                    ? "bg-amber-500"
-                                    : h.status === "down"
-                                      ? "bg-rose-500"
-                                      : "bg-muted"
-                              }`}
-                            />
-                          ))}
+                        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+                          {(healthData?.hosts ?? []).map((p) => {
+                            const regions = p.regions ?? [];
+                            const blockedRegions = regions.filter((r) => r.status === "blocked");
+                            const degradedRegions = regions.filter((r) => r.status === "degraded");
+                            return (
+                              <div
+                                key={p.host}
+                                className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-sidebar p-3.5"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <span className="truncate font-mono font-semibold">
+                                    {formatProbeHostLabel(p.host)}
+                                  </span>
+                                  <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                                    <span>{p.avg_latency_ms !== null ? `${p.avg_latency_ms}ms` : "—"}</span>
+                                    <Badge
+                                      variant={
+                                        p.uptime_pct === null ? "default" : p.uptime_pct >= 99 ? "success" : "warning"
+                                      }
+                                    >
+                                      {p.uptime_pct !== null ? `${p.uptime_pct}%` : t("common.noData")}
+                                    </Badge>
+                                  </div>
+                                </div>
+                                <div className="grid grid-cols-24 gap-0.5">
+                                  {p.hours.map((h) => (
+                                    <div
+                                      key={h.hour}
+                                      title={`${formatDateTime(h.hour)} · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
+                                      className={`h-5 rounded-[2px] ${
+                                        h.status === "ok"
+                                          ? "bg-emerald-500"
+                                          : h.status === "partial"
+                                            ? "bg-amber-500"
+                                            : h.status === "down"
+                                              ? "bg-rose-500"
+                                              : "bg-muted"
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                                {regions.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1 text-[10px] leading-tight text-muted-foreground">
+                                    <span>{t("overview.probes.accessLabel")}</span>
+                                    {blockedRegions.length === 0 && degradedRegions.length === 0 ? (
+                                      <span>{t("overview.probes.allRegionsOk", { n: regions.length })}</span>
+                                    ) : (
+                                      <>
+                                        {blockedRegions.map((r) => (
+                                          <span
+                                            key={r.region}
+                                            className="rounded border border-border bg-muted/60 px-1.5 py-0.5 text-muted-foreground"
+                                          >
+                                            {t("overview.probes.regionBlocked", {
+                                              region: tEnum("probeRegion", r.region),
+                                            })}
+                                          </span>
+                                        ))}
+                                        {degradedRegions.map((r) => (
+                                          <span
+                                            key={r.region}
+                                            className="rounded border border-border bg-muted/60 px-1.5 py-0.5 text-muted-foreground"
+                                          >
+                                            {t("overview.probes.regionDegraded", {
+                                              region: tEnum("probeRegion", r.region),
+                                              pct: r.reachability_pct,
+                                            })}
+                                          </span>
+                                        ))}
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </div>
-                    ))}
+                    )}
+
+                    <div className="flex flex-col gap-2.5">
+                      <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                        {t("ops.health.regionalReachability")}
+                      </div>
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        {(healthData?.regions ?? []).map((r) => {
+                          const regionKey = r.region ?? r.country.toLowerCase();
+                          return (
+                            <div
+                              key={`${r.host}-${regionKey}`}
+                              className="flex min-w-0 flex-col gap-2 rounded-md border border-border bg-sidebar p-3.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="truncate font-mono font-semibold">
+                                  {formatProbeHostLabel(r.host)} · {tEnum("probeRegionFull", regionKey)}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                                  <span>{r.avg_latency_ms !== null ? `${r.avg_latency_ms}ms` : "—"}</span>
+                                  <Badge
+                                    variant={
+                                      r.uptime_pct === null ? "default" : r.uptime_pct >= 99 ? "success" : "warning"
+                                    }
+                                  >
+                                    {r.uptime_pct !== null ? `${r.uptime_pct}%` : t("common.noData")}
+                                  </Badge>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-24 gap-0.5">
+                                {r.hours.map((h) => (
+                                  <div
+                                    key={h.hour}
+                                    title={`${formatDateTime(h.hour)} · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
+                                    className={`h-5 rounded-[2px] ${
+                                      h.status === "ok"
+                                        ? "bg-emerald-500"
+                                        : h.status === "partial"
+                                          ? "bg-amber-500"
+                                          : h.status === "down"
+                                            ? "bg-rose-500"
+                                            : "bg-muted"
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </CardContent>
                 </Card>
               </>

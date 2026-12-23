@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { type I18nKey, LanguageSwitcher, useI18n } from "@/lib/i18n";
+import { formatProbeHostLabel, type ProbeHostSummaryDto } from "@/lib/probes";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -131,8 +132,7 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
 
   const { data: probeOverview } = useQuery({
     queryKey: ["topbar-probes"],
-    queryFn: () =>
-      apiFetch<{ probes: { host: string; uptime_pct: number | null }[] }>("/api/v1/overview?range=7d"),
+    queryFn: () => apiFetch<{ probes: ProbeHostSummaryDto[] }>("/api/v1/overview?range=7d"),
     staleTime: 60_000,
   });
 
@@ -369,16 +369,40 @@ export function Layout({ session, dark, onToggleDark, onSignedOut, children }: L
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {(probeOverview?.probes ?? []).map((p) => (
-              <Badge
-                key={p.host}
-                variant={p.uptime_pct === null ? "default" : p.uptime_pct >= 99 ? "success" : "warning"}
-                dot
-                className="hidden xl:inline-flex font-mono"
-              >
-                {p.host} {p.uptime_pct !== null ? `${p.uptime_pct}%` : "—"}
-              </Badge>
-            ))}
+            {(probeOverview?.probes ?? []).map((p) => {
+              const blocked = (p.regions ?? []).filter((r) => r.status === "blocked");
+              const degraded = (p.regions ?? []).filter((r) => r.status === "degraded");
+              const notes: string[] = [];
+              if (blocked.length > 0) {
+                notes.push(
+                  t("overview.probes.tooltipBlocked", {
+                    regions: blocked.map((r) => tEnum("probeRegion", r.region)).join(", "),
+                  }),
+                );
+              }
+              if (degraded.length > 0) {
+                notes.push(
+                  t("overview.probes.tooltipDegraded", {
+                    regions: degraded.map((r) => tEnum("probeRegion", r.region)).join(", "),
+                  }),
+                );
+              }
+              return (
+                <Badge
+                  key={p.host}
+                  title={
+                    notes.length > 0
+                      ? `${formatProbeHostLabel(p.host)} · ${notes.join(" · ")}`
+                      : formatProbeHostLabel(p.host)
+                  }
+                  variant={p.uptime_pct === null ? "default" : p.uptime_pct >= 99 ? "success" : "warning"}
+                  dot
+                  className="hidden xl:inline-flex font-mono"
+                >
+                  {formatProbeHostLabel(p.host, true)} {p.uptime_pct !== null ? `${p.uptime_pct}%` : "—"}
+                </Badge>
+              );
+            })}
             <LanguageSwitcher />
             <Button
               variant="ghost"
