@@ -30,9 +30,9 @@ releaseRoutes.get("/api/v1/releases", (c) =>
 
     if (status) where.push(`r.status = ${bind(status)}`);
     if (scan === "unscanned") where.push(`r.scan IS NULL`);
-    else if (scan === "clean" || scan === "infected") where.push(`r.scan = ${bind(scan)}`);
+    else if (scan === "clean" || scan === "review" || scan === "infected") where.push(`r.scan = ${bind(scan)}`);
     if (stuck) {
-      where.push(`r.status IN ('pending', 'mirroring', 'checking') AND r.updated_at <= ${bind(fromMs(Date.now() - STUCK_MS))}`);
+      where.push(`r.status IN ('pending', 'mirroring', 'checking', 'scanning') AND r.updated_at <= ${bind(fromMs(Date.now() - STUCK_MS))}`);
     }
     if (q) {
       const p = bind(`%${q.toLowerCase().replace(/[%_\\]/g, (m) => `\\${m}`)}%`);
@@ -145,8 +145,8 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
     if (body.revision !== undefined && body.revision !== rel.revision) {
       return apiError(c, 409, "revision_changed", `release revision is now ${rel.revision}`, { revision: rel.revision });
     }
-    if (result === "clean" && rel.status !== "ready") {
-      return apiError(c, 409, "not_ready", "only a ready release can be marked clean");
+    if (result === "clean" && !["ready", "quarantined", "scanning"].includes(rel.status)) {
+      return apiError(c, 409, "not_ready", "only a ready, scanning, or quarantined release can be marked clean");
     }
 
     const report = {
@@ -161,12 +161,24 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
     if (result === "clean") {
       const changes = await queryExec(
         pool,
-        "UPDATE releases SET scan = 'clean', scan_report = $1::jsonb WHERE repo = $2 AND tag = $3 AND revision = $4 AND status = 'ready'",
+        `UPDATE releases
+            SET scan = 'clean', scan_report = $1::jsonb,
+                status = CASE WHEN status IN ('quarantined', 'scanning') THEN 'ready' ELSE status END,
+                error = CASE WHEN status IN ('quarantined', 'scanning') THEN NULL ELSE error END,
+                updated_at = now()
+          WHERE repo = $2 AND tag = $3 AND revision = $4 AND status IN ('ready', 'quarantined', 'scanning')`,
         [reportJson, r.key, tag, rel.revision],
       );
       if (!changes) {
         return apiError(c, 409, "revision_changed", "release changed while recording scan");
       }
+      await pool.query(
+        `UPDATE scan_jobs
+            SET status = 'complete', stage = 'staff_override', lease_expires_at = NULL,
+                finished_at = now(), updated_at = now()
+          WHERE repo = $1 AND tag = $2 AND revision = $3 AND status IN ('queued', 'running', 'retry', 'quarantined')`,
+        [r.key, tag, rel.revision],
+      );
       await rescore(c.env, r.key);
     } else {
       const errText = `malware scan failed${engine ? ` (${engine})` : ""}${note ? `: ${note}` : ""}`;
@@ -215,5 +227,64 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
       200,
       { "cache-control": "no-store" },
     );
+  }),
+);
+
+releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/rescan`, (c) =>
+  withStaff(c, { role: "admin", allowEmptyBody: true }, async (actor, pool) => {
+    const r = parseKey(c.req.param("host"), c.req.param("owner"), c.req.param("repo"));
+    const tag = c.req.param("tag");
+    if (!r || !tag) return apiError(c, 404, "not_found", "invalid release reference");
+
+    const rel = await queryOne<Pick<ReleaseRow, "status" | "revision">>(
+      pool,
+      "SELECT status, revision FROM releases WHERE repo = $1 AND tag = $2",
+      [r.key, tag],
+    );
+    if (!rel) return apiError(c, 404, "not_found", `${r.key} has no indexed release ${tag}`);
+    if (!["ready", "quarantined", "scanning"].includes(rel.status)) {
+      return apiError(c, 409, "not_scannable", "only ready, scanning, or quarantined releases can be rescanned");
+    }
+
+    const mode = rel.status === "quarantined" || rel.status === "scanning" ? "enforce" : "shadow";
+    const job = await queryOne<{ id: string }>(
+      pool,
+      `INSERT INTO scan_jobs (repo, tag, revision, mode, status, stage)
+       VALUES ($1, $2, $3, $4, 'queued', 'queued')
+       ON CONFLICT (repo, tag, revision) WHERE status IN ('queued', 'running', 'retry')
+       DO UPDATE SET id = scan_jobs.id
+       RETURNING id`,
+      [r.key, tag, rel.revision, mode],
+    );
+    if (!job) return apiError(c, 409, "rescan_failed", "could not enqueue scan job");
+
+    await pool.query(
+      `UPDATE releases
+          SET status = CASE WHEN status = 'quarantined' THEN 'scanning' ELSE status END,
+              scan_queued_at = now(),
+              updated_at = now()
+        WHERE repo = $1 AND tag = $2 AND revision = $3`,
+      [r.key, tag, rel.revision],
+    );
+
+    let delivery: "sent" | "pending" = "pending";
+    if (c.env.SCAN) {
+      try {
+        await c.env.SCAN.send({ id: job.id, repo: r.key, tag, revision: rel.revision });
+        delivery = "sent";
+      } catch {
+        delivery = "pending";
+      }
+    }
+
+    await writeAudit(c.env, c.req.raw, actor, {
+      action: "release.rescan",
+      targetType: "release",
+      targetId: `${r.key}@${tag}`,
+      before: { status: rel.status, revision: rel.revision },
+      after: { job_id: job.id, mode, delivery },
+    });
+
+    return c.json({ job_id: job.id, delivery, mode }, 202, { "cache-control": "no-store" });
   }),
 );

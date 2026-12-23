@@ -16,13 +16,13 @@ interface ReleaseItem {
   gizlet_names?: Record<string, string>;
   tag: string;
   version: string;
-  status: "pending" | "mirroring" | "checking" | "ready" | "failed";
+  status: "pending" | "mirroring" | "checking" | "scanning" | "quarantined" | "ready" | "failed";
   source: string;
   revision: number;
   error: string | null;
   warnings: string[];
   stuck: boolean;
-  scan: { result: "clean" | "infected"; engine?: string | null; note?: string | null } | null;
+  scan: { result: "clean" | "review" | "infected"; engine?: string | null; defs_version?: string | null; note?: string | null; findings?: Array<{ rule?: string; engine?: string; severity?: string; inner_path?: string; package_file?: string }> } | null;
   updated_at: string;
 }
 
@@ -104,6 +104,20 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
     onError: (err) => toast(err instanceof Error ? err.message : t("releases.toast.requeueFailed"), "error"),
   });
 
+  const rescanMut = useMutation({
+    mutationFn: (r: ReleaseItem) =>
+      apiFetch<{ job_id: string; delivery: "sent" | "pending" }>(`/api/v1/gizlets/${r.repo}/releases/${encodeURIComponent(r.tag)}/rescan`, {
+        method: "POST",
+        body: {},
+      }),
+    onSuccess: (res, r) => {
+      toast(t("releases.toast.rescanned", { repo: r.repo, tag: r.tag, delivery: res.delivery }));
+      void qc.invalidateQueries({ queryKey: ["releases"] });
+      void qc.invalidateQueries({ queryKey: ["ops-queues"] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : t("releases.toast.rescanFailed"), "error"),
+  });
+
   const scanCleanMut = useMutation({
     mutationFn: (r: ReleaseItem) =>
       apiFetch(`/api/v1/gizlets/${r.repo}/releases/${encodeURIComponent(r.tag)}/scan`, {
@@ -172,6 +186,8 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
           <option value="pending">{tEnum("relStatus", "pending")}</option>
           <option value="mirroring">{tEnum("relStatus", "mirroring")}</option>
           <option value="checking">{tEnum("relStatus", "checking")}</option>
+          <option value="scanning">{tEnum("relStatus", "scanning")}</option>
+          <option value="quarantined">{tEnum("relStatus", "quarantined")}</option>
           <option value="ready">{tEnum("relStatus", "ready")}</option>
           <option value="failed">{tEnum("relStatus", "failed")}</option>
         </NativeSelect>
@@ -184,6 +200,7 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
           <option value="">{t("releases.filter.allScans")}</option>
           <option value="unscanned">{t("releases.filter.unscanned")}</option>
           <option value="clean">{tEnum("scan", "clean")}</option>
+          <option value="review">{tEnum("scan", "review")}</option>
           <option value="infected">{tEnum("scan", "infected")}</option>
         </NativeSelect>
         <Button variant={stuckOnly ? "default" : "outline"} onClick={() => setStuckOnly((s) => !s)}>
@@ -229,7 +246,7 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                 </Td>
                 <Td className="whitespace-nowrap">
                   <div className="flex items-center gap-1.5">
-                    <Badge variant={r.status === "ready" ? "success" : r.status === "failed" ? "destructive" : "warning"}>
+                    <Badge variant={r.status === "ready" ? "success" : r.status === "failed" || r.status === "quarantined" ? "destructive" : "warning"}>
                       {tEnum("relStatus", r.status)}
                     </Badge>
                     {r.stuck && <Badge variant="destructive">{t("releases.stuckBadge")}</Badge>}
@@ -239,6 +256,8 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                 <Td className="whitespace-nowrap">
                   {r.scan?.result === "clean" ? (
                     <Badge variant="success">{tEnum("scan", "clean")}</Badge>
+                  ) : r.scan?.result === "review" ? (
+                    <Badge variant="warning">{tEnum("scan", "review")}</Badge>
                   ) : r.scan?.result === "infected" ? (
                     <Badge variant="destructive">{tEnum("scan", "infected")}</Badge>
                   ) : (
@@ -262,7 +281,13 @@ export function ReleasesPage({ session }: { session: SessionInfo }) {
                         <RefreshCw className="h-3 w-3" />
                         {t("releases.btn.requeue")}
                       </Button>
-                      {r.status === "ready" && r.scan?.result !== "clean" && (
+                      {["ready", "quarantined", "scanning"].includes(r.status) && (
+                        <Button size="sm" variant="outline" disabled={rescanMut.isPending} onClick={() => rescanMut.mutate(r)}>
+                          <ShieldCheck className="h-3 w-3" />
+                          {t("releases.btn.rescan")}
+                        </Button>
+                      )}
+                      {["ready", "quarantined", "scanning"].includes(r.status) && r.scan?.result !== "clean" && (
                         <Button size="sm" variant="default" disabled={scanCleanMut.isPending} onClick={() => scanCleanMut.mutate(r)}>
                           <ShieldCheck className="h-3 w-3" />
                           {t("releases.btn.clean")}

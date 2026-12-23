@@ -106,6 +106,9 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
       ),
       queryOne<{
         queued: string | number;
+        running: string | number;
+        retry: string | number;
+        queued_overdue: string | number;
         quarantined: string | number;
         stuck: string | number;
         failed_24h: string | number;
@@ -113,44 +116,59 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
         oldest_queued_at: Date | string | null;
       }>(
         pool,
-        `WITH scan_rows AS (
-           SELECT status, scan, updated_at,
-                  COALESCE(
-                    CASE
-                      WHEN scan_report ? 'scanned_at'
-                       AND scan_report->>'scanned_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
-                      THEN (scan_report->>'scanned_at')::timestamptz
-                    END,
-                    updated_at
-                  ) AS scanned_at
-             FROM public.releases
-         )
-         SELECT
-           count(*) FILTER (WHERE status = 'scanning') AS queued,
-           count(*) FILTER (WHERE status = 'quarantined') AS quarantined,
-           count(*) FILTER (WHERE status = 'scanning' AND updated_at <= $1) AS stuck,
-           count(*) FILTER (WHERE scan = 'infected' AND scanned_at >= $2) AS failed_24h,
-           count(*) FILTER (WHERE scan = 'clean' AND scanned_at >= $2) AS completed_24h,
-           min(updated_at) FILTER (WHERE status = 'scanning') AS oldest_queued_at
-         FROM scan_rows`,
-        [scanCutoff, dayAgo],
+        `SELECT
+           count(*) FILTER (WHERE status = 'queued') AS queued,
+           count(*) FILTER (WHERE status = 'running') AS running,
+           count(*) FILTER (WHERE status = 'retry') AS retry,
+           count(*) FILTER (WHERE status = 'queued' AND available_at <= $1) AS queued_overdue,
+           (SELECT count(*) FROM public.releases WHERE status = 'quarantined') AS quarantined,
+           count(*) FILTER (WHERE status = 'running' AND COALESCE(lease_expires_at, updated_at + interval '20 minutes') < now()) AS stuck,
+           count(*) FILTER (WHERE status IN ('infected', 'failed') AND updated_at >= $2) AS failed_24h,
+           count(*) FILTER (WHERE status = 'complete' AND updated_at >= $2) AS completed_24h,
+           min(created_at) FILTER (WHERE status IN ('queued', 'retry')) AS oldest_queued_at
+         FROM public.scan_jobs`,
+        [reviewOverdueCutoff, dayAgo],
       ),
       queryAll<{
+        id: string;
         repo: string;
         tag: string;
         revision: number;
         status: string;
-        scan: string | null;
+        stage: string | null;
+        attempts: number;
+        worker_id: string | null;
         error: string | null;
         updated_at: Date | string;
+        available_at: Date | string | null;
+        lease_expires_at: Date | string | null;
       }>(
         pool,
-        `SELECT repo, tag, revision, status, scan, error, updated_at
-           FROM public.releases
-          WHERE status IN ('scanning', 'quarantined')
-          ORDER BY (status = 'quarantined') DESC, (updated_at <= $1) DESC, updated_at ASC
-          LIMIT $2`,
-        [scanCutoff, ACTIVE_LIMIT],
+        `SELECT id, repo, tag, revision, status, stage, attempts, worker_id, error, updated_at, available_at, lease_expires_at
+           FROM (
+             SELECT s.id, s.repo, s.tag, s.revision, s.status, s.stage, s.attempts, s.worker_id, s.error,
+                    s.updated_at, s.available_at, s.lease_expires_at
+               FROM public.scan_jobs s
+              WHERE s.status IN ('queued', 'running', 'retry', 'quarantined')
+             UNION ALL
+             SELECT r.repo || '@' || r.tag || '#r' || r.revision, r.repo, r.tag, r.revision,
+                    r.status, r.status, COALESCE(r.scan_attempts, 1), NULL::text, r.error,
+                    r.updated_at, NULL::timestamptz, NULL::timestamptz
+               FROM public.releases r
+              WHERE r.status = 'quarantined'
+                AND NOT EXISTS (
+                  SELECT 1 FROM public.scan_jobs s
+                   WHERE s.repo = r.repo AND s.tag = r.tag AND s.revision = r.revision
+                     AND s.status IN ('queued', 'running', 'retry', 'quarantined')
+                )
+           ) combined
+          ORDER BY (status = 'quarantined') DESC,
+                   (status = 'running' AND COALESCE(lease_expires_at, updated_at + interval '20 minutes') < now()) DESC,
+                   (status = 'running') DESC,
+                   (status = 'retry') DESC,
+                   updated_at ASC
+          LIMIT $1`,
+        [ACTIVE_LIMIT],
       ),
       queryAll<{
         track: "firefly" | "deep_ai" | "device_perf";
@@ -267,6 +285,9 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
     };
 
     const scanQueued = Number(scanCounts?.queued ?? 0);
+    const scanRunning = Number(scanCounts?.running ?? 0);
+    const scanRetry = Number(scanCounts?.retry ?? 0);
+    const scanOverdue = Number(scanCounts?.queued_overdue ?? 0);
     const scanQuarantined = Number(scanCounts?.quarantined ?? 0);
     const scanStuck = Number(scanCounts?.stuck ?? 0);
 
@@ -304,28 +325,31 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
         mode: "push",
         queue_name: "gizlet-scan",
         queued: scanQueued,
-        running: 0,
-        retry: 0,
-        backlog: scanQuarantined + scanStuck,
+        running: scanRunning,
+        retry: scanRetry,
+        backlog: scanOverdue + scanRetry + scanStuck + scanQuarantined,
         stuck: scanStuck,
         failed_24h: Number(scanCounts?.failed_24h ?? 0),
         completed_24h: Number(scanCounts?.completed_24h ?? 0),
         oldest_queued_at: isoOrNull(scanCounts?.oldest_queued_at),
-        active_jobs: scanActive.map((r) => ({
-          id: `${r.repo}@${r.tag}#r${r.revision}`,
-          repo: r.repo,
-          tag: r.tag,
-          file: null,
-          status: r.status,
-          stage: r.status,
-          attempts: 1,
-          worker_id: r.status === "scanning" ? "cf-queue:gizlet-scan" : null,
-          error: r.error,
-          updated_at: new Date(r.updated_at).toISOString(),
-          available_at: null,
-          lease_expires_at: null,
-          stuck: r.status === "scanning" && now - toMs(r.updated_at) >= SCAN_STUCK_MS,
-        })),
+        active_jobs: scanActive.map((r) => {
+          const leaseMs = r.lease_expires_at ? toMs(r.lease_expires_at) : toMs(r.updated_at) + SCAN_STUCK_MS;
+          return {
+            id: r.id,
+            repo: r.repo,
+            tag: r.tag,
+            file: null,
+            status: r.status,
+            stage: r.stage,
+            attempts: Number(r.attempts ?? 0),
+            worker_id: r.worker_id,
+            error: r.error,
+            updated_at: new Date(r.updated_at).toISOString(),
+            available_at: isoOrNull(r.available_at),
+            lease_expires_at: isoOrNull(r.lease_expires_at),
+            stuck: r.status === "running" && leaseMs < now,
+          };
+        }),
       },
       buildReviewQueue("firefly", "push", "gizlet-quality"),
       buildReviewQueue("deep_ai", "pull", "pull:deep_ai"),

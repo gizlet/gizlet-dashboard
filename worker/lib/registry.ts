@@ -64,7 +64,7 @@ export interface ReleaseRow {
   repo: string;
   tag: string;
   version: string;
-  status: "pending" | "mirroring" | "checking" | "ready" | "failed";
+  status: "pending" | "mirroring" | "checking" | "scanning" | "quarantined" | "ready" | "failed";
   source?: string;
   revision: number;
   error: string | null;
@@ -73,7 +73,7 @@ export interface ReleaseRow {
   mirrored: boolean;
   published_at: Date | string | number;
   updated_at: Date | string | number;
-  scan: "clean" | "infected" | null;
+  scan: "clean" | "review" | "infected" | null;
   scan_report: Record<string, unknown> | string | null;
   repository_id: number | null;
 }

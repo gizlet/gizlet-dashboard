@@ -1465,3 +1465,39 @@ BEGIN
   UPDATE gizlet_review_appeals SET status=CASE WHEN accepted THEN 'accepted' ELSE 'rejected' END,resolution=note,resolved_by=who,resolved_at=now() WHERE id=appeal AND status='open';
   RETURN FOUND;
 END $$;
+
+-- Malware scanning queue fixture. Mirrors public/0028_release_scanning.sql.
+CREATE TABLE IF NOT EXISTS package_scans (
+  sha256 text PRIMARY KEY,
+  verdict text NOT NULL CHECK (verdict IN ('clean', 'review', 'infected')),
+  defs_version text NOT NULL,
+  engine text NOT NULL,
+  report_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  scanned_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE SEQUENCE IF NOT EXISTS scan_jobs_seq;
+CREATE TABLE IF NOT EXISTS scan_jobs (
+  id text PRIMARY KEY DEFAULT ('scan-' || md5(clock_timestamp()::text || random()::text)),
+  seq bigint UNIQUE NOT NULL DEFAULT nextval('scan_jobs_seq'),
+  repo text NOT NULL REFERENCES gizlets(repo) ON DELETE CASCADE,
+  tag text NOT NULL,
+  revision integer NOT NULL,
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'retry', 'complete', 'quarantined', 'infected', 'failed', 'stale')),
+  stage text NOT NULL DEFAULT 'queued',
+  mode text NOT NULL DEFAULT 'shadow' CHECK (mode IN ('shadow', 'enforce')),
+  attempts integer NOT NULL DEFAULT 0,
+  worker_id text,
+  defs_version text,
+  error text,
+  report_json jsonb,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  available_at timestamptz NOT NULL DEFAULT now(),
+  started_at timestamptz,
+  finished_at timestamptz,
+  lease_expires_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS scan_jobs_one_active ON scan_jobs (repo, tag, revision)
+  WHERE status IN ('queued', 'running', 'retry');
+ALTER TABLE releases ADD COLUMN IF NOT EXISTS scan_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE releases ADD COLUMN IF NOT EXISTS scan_queued_at timestamptz;
