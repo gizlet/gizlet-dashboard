@@ -5,6 +5,7 @@ import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YA
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import { shelfBadgeVariant, type GizletShelf } from "@/lib/catalog";
 import { useI18n } from "@/lib/i18n";
+import { formatProbeHostLabel, type ProbeHostSummaryDto } from "@/lib/probes";
 import { formatRelative } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -59,12 +60,7 @@ interface OverviewResponse {
     warnings: string[];
     updated_at: string;
   }[];
-  probes: {
-    host: string;
-    uptime_pct: number | null;
-    avg_latency_ms: number | null;
-    hours: { hour: string; status: "ok" | "partial" | "down" | "empty"; latency_ms: number | null }[];
-  }[];
+  probes: ProbeHostSummaryDto[];
 }
 
 export function OverviewPage({ session }: { session: SessionInfo }) {
@@ -307,34 +303,100 @@ export function OverviewPage({ session }: { session: SessionInfo }) {
             </Badge>
           </CardHeader>
           <CardContent className="flex flex-col gap-3.5">
-            {(data?.probes ?? []).map((p) => (
-              <div key={p.host}>
-                <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-mono font-semibold">{p.host}</span>
-                  <span className="tnum shrink-0 text-[11px] text-muted-foreground">
-                    {p.uptime_pct !== null ? `${p.uptime_pct}%` : t("common.noData")}
-                    {p.avg_latency_ms !== null ? ` · ${p.avg_latency_ms}ms` : ""}
-                  </span>
+            {(data?.probes ?? []).map((p) => {
+              const regions = p.regions ?? [];
+              const blockedRegions = regions.filter((r) => r.status === "blocked");
+              const degradedRegions = regions.filter((r) => r.status === "degraded");
+              const allRegionsTooltip = regions
+                .map(
+                  (r) =>
+                    `${tEnum("probeRegionFull", r.region)}: ${r.reachability_pct}% (${r.ok}/${r.total})${r.avg_latency_ms !== null ? ` · ${r.avg_latency_ms}ms` : ""}`,
+                )
+                .join("\n");
+              return (
+                <div key={p.host}>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-mono font-semibold">{formatProbeHostLabel(p.host)}</span>
+                    <span className="tnum shrink-0 text-[11px] text-muted-foreground">
+                      {p.uptime_pct !== null ? `${p.uptime_pct}%` : t("common.noData")}
+                      {p.avg_latency_ms !== null ? ` · ${p.avg_latency_ms}ms` : ""}
+                    </span>
+                  </div>
+                  <div className="grid h-5 grid-cols-24 gap-0.5">
+                    {p.hours.map((h) => {
+                      const parts = [
+                        `${h.hour.slice(0, 16)}Z`,
+                        `${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`,
+                      ];
+                      if (h.blocked_regions && h.blocked_regions.length > 0) {
+                        parts.push(
+                          t("overview.probes.tooltipBlocked", {
+                            regions: h.blocked_regions.map((id) => tEnum("probeRegion", id)).join(", "),
+                          }),
+                        );
+                      }
+                      if (h.degraded_regions && h.degraded_regions.length > 0) {
+                        parts.push(
+                          t("overview.probes.tooltipDegraded", {
+                            regions: h.degraded_regions.map((id) => tEnum("probeRegion", id)).join(", "),
+                          }),
+                        );
+                      }
+                      return (
+                        <span
+                          key={h.hour}
+                          title={parts.join(" · ")}
+                          className={`rounded-[2px] ${
+                            h.status === "ok"
+                              ? "bg-emerald-500/90"
+                              : h.status === "partial"
+                                ? "bg-amber-500/90"
+                                : h.status === "down"
+                                  ? "bg-red-500/90"
+                                  : "bg-muted"
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                  {regions.length > 0 && (
+                    <div
+                      title={allRegionsTooltip}
+                      className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] leading-tight text-muted-foreground"
+                    >
+                      <span>{t("overview.probes.accessLabel")}</span>
+                      {blockedRegions.length === 0 && degradedRegions.length === 0 ? (
+                        <span>{t("overview.probes.allRegionsOk", { n: regions.length })}</span>
+                      ) : (
+                        <>
+                          {blockedRegions.map((r) => (
+                            <span
+                              key={r.region}
+                              title={`${tEnum("probeRegionFull", r.region)} · ${r.reachability_pct}% (${r.ok}/${r.total})`}
+                              className="rounded border border-border bg-muted/60 px-1.5 py-0.5 text-muted-foreground"
+                            >
+                              {t("overview.probes.regionBlocked", { region: tEnum("probeRegion", r.region) })}
+                            </span>
+                          ))}
+                          {degradedRegions.map((r) => (
+                            <span
+                              key={r.region}
+                              title={`${tEnum("probeRegionFull", r.region)} · ${r.reachability_pct}% (${r.ok}/${r.total})${r.avg_latency_ms !== null ? ` · ${r.avg_latency_ms}ms` : ""}`}
+                              className="rounded border border-border bg-muted/60 px-1.5 py-0.5 text-muted-foreground"
+                            >
+                              {t("overview.probes.regionDegraded", {
+                                region: tEnum("probeRegion", r.region),
+                                pct: r.reachability_pct,
+                              })}
+                            </span>
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className="grid h-5 grid-cols-24 gap-0.5">
-                  {p.hours.map((h) => (
-                    <span
-                      key={h.hour}
-                      title={`${h.hour.slice(0, 16)}Z · ${tEnum("probe", h.status)}${h.latency_ms ? ` (${h.latency_ms}ms)` : ""}`}
-                      className={`rounded-[2px] ${
-                        h.status === "ok"
-                          ? "bg-emerald-500/90"
-                          : h.status === "partial"
-                            ? "bg-amber-500/90"
-                            : h.status === "down"
-                              ? "bg-red-500/90"
-                              : "bg-muted"
-                      }`}
-                    />
-                  ))}
-                </div>
-              </div>
-            ))}
+              );
+            })}
             <div className="border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
               {t("overview.probes.notePrefix")}
               <code>dashboard.gizlet.io</code>

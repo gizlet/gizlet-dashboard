@@ -8,16 +8,9 @@ import { fillDailySeries, parseOverviewRange, utcDayWindow } from "../lib/overvi
 import { queryAll, queryOne } from "../lib/pg.ts";
 import { shelfOf, stringArray } from "../lib/catalog.ts";
 import { parseJson } from "../lib/registry.ts";
+import { queryStatusProbes, summarizeHostProbes } from "../lib/probes.ts";
 
 export const overviewRoutes = new Hono<{ Bindings: Env }>();
-
-interface ProbeAgg {
-  host: string;
-  hour: number;
-  total: number;
-  ok: number;
-  avg_latency: number | null;
-}
 
 overviewRoutes.get("/api/v1/overview", (c) =>
   withStaff(c, {}, async (actor, pool) => {
@@ -170,20 +163,7 @@ overviewRoutes.get("/api/v1/overview", (c) =>
           )
         : Promise.resolve([]),
       canBlog ? listPosts(c.env) : Promise.resolve([]),
-      c.env.STATUS_DB.prepare(
-        `SELECT host, (bucket / 3600) * 3600 AS hour,
-                count(*) AS total,
-                sum(CASE WHEN http_status = 200 THEN 1 ELSE 0 END) AS ok,
-                avg(latency_ms) AS avg_latency
-           FROM status_probes
-          WHERE bucket >= ?
-          GROUP BY host, hour
-          ORDER BY hour ASC`,
-      )
-        .bind(probeSince)
-        .all<ProbeAgg>()
-        .then((r) => r.results)
-        .catch(() => [] as ProbeAgg[]),
+      queryStatusProbes(c.env.STATUS_DB, probeSince),
       isAdmin
         ? pool
             .query<{
@@ -271,33 +251,8 @@ overviewRoutes.get("/api/v1/overview", (c) =>
         }))
       : null;
 
-    // Build 24h hourly buckets for gizlet.io & gizlet.cc
-    const hosts = ["gizlet.io", "gizlet.cc"].map((host) => {
-      const byHour = new Map(probeRows.filter((p) => p.host === host).map((p) => [p.hour, p]));
-      let totalProbes = 0;
-      let okProbes = 0;
-      let latSum = 0;
-      let latCount = 0;
-      const hours = Array.from({ length: 24 }, (_, idx) => {
-        const h = probeSince + idx * 3600;
-        const row = byHour.get(h);
-        if (!row || row.total === 0) return { hour: new Date(h * 1000).toISOString(), status: "empty" as const, latency_ms: null };
-        totalProbes += row.total;
-        okProbes += row.ok;
-        if (row.avg_latency != null) {
-          latSum += row.avg_latency * row.total;
-          latCount += row.total;
-        }
-        const status = row.ok === row.total ? ("ok" as const) : row.ok > 0 ? ("partial" as const) : ("down" as const);
-        return { hour: new Date(h * 1000).toISOString(), status, latency_ms: row.avg_latency ? Math.round(row.avg_latency) : null };
-      });
-      return {
-        host,
-        uptime_pct: totalProbes > 0 ? Math.round((okProbes / totalProbes) * 1000) / 10 : null,
-        avg_latency_ms: latCount > 0 ? Math.round(latSum / latCount) : null,
-        hours,
-      };
-    });
+    // Build 24h server-health bars and separate regional reachability tags
+    const hosts = summarizeHostProbes(probeRows, probeSince);
 
     const blogSummary = canBlog
       ? {

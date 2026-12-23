@@ -3,6 +3,7 @@ CREATE TABLE status_probes (
   host TEXT NOT NULL,
   country TEXT NOT NULL,
   probe INTEGER NOT NULL,
+  region TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL,
   asn INTEGER NOT NULL,
   http_status INTEGER,

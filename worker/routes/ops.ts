@@ -4,17 +4,9 @@ import { apiError, withStaff } from "../auth.ts";
 import { listAuditLogs, writeAudit } from "../audit.ts";
 import { queryAll, queryExec, queryOne, toMs } from "../lib/pg.ts";
 import { readPlatformReleases } from "../lib/releases-r2.ts";
+import { queryStatusProbes, summarizeHostProbes, summarizeRegionalProbes } from "../lib/probes.ts";
 
 export const opsRoutes = new Hono<{ Bindings: Env }>();
-
-interface RegionalProbeRow {
-  host: string;
-  country: string;
-  hour: number;
-  total: number;
-  ok: number;
-  avg_latency: number | null;
-}
 
 export interface QueueTaskItem {
   id: string;
@@ -350,20 +342,7 @@ opsRoutes.get("/api/v1/ops/health", (c) =>
     const probeSince = currentHour - 23 * 3600;
 
     const [probesRes, releases, pgCleanup, cloudSummary] = await Promise.all([
-      c.env.STATUS_DB.prepare(
-        `SELECT host, country, (bucket / 3600) * 3600 AS hour,
-                count(*) AS total,
-                sum(CASE WHEN http_status = 200 THEN 1 ELSE 0 END) AS ok,
-                avg(latency_ms) AS avg_latency
-           FROM status_probes
-          WHERE bucket >= ?
-          GROUP BY host, country, hour
-          ORDER BY hour ASC`,
-      )
-        .bind(probeSince)
-        .all<RegionalProbeRow>()
-        .then((r) => r.results)
-        .catch(() => [] as RegionalProbeRow[]),
+      queryStatusProbes(c.env.STATUS_DB, probeSince),
       readPlatformReleases(c.env.BUCKET).catch(() => ({ os: { stable: null, dev: null }, macos: null, windows: null })),
       pool
         .query<{
@@ -395,48 +374,15 @@ opsRoutes.get("/api/v1/ops/health", (c) =>
         .catch(() => ({ reachable: false, has_objects: false })),
     ]);
 
-    const pairs: [string, string][] = [
-      ["gizlet.io", "US"],
-      ["gizlet.io", "JP"],
-      ["gizlet.io", "CN"],
-      ["gizlet.cc", "CN"],
-      ["gizlet.cc", "JP"],
-      ["gizlet.cc", "US"],
-    ];
-
-    const regions = pairs.map(([host, country]) => {
-      const byHour = new Map(probesRes.filter((r) => r.host === host && r.country === country).map((r) => [r.hour, r]));
-      let total = 0;
-      let ok = 0;
-      let latSum = 0;
-      let latN = 0;
-      const hours = Array.from({ length: 24 }, (_, idx) => {
-        const h = probeSince + idx * 3600;
-        const row = byHour.get(h);
-        if (!row || row.total === 0) return { hour: new Date(h * 1000).toISOString(), status: "empty" as const, latency_ms: null };
-        total += row.total;
-        ok += row.ok;
-        if (row.avg_latency != null) {
-          latSum += row.avg_latency * row.total;
-          latN += row.total;
-        }
-        const status = row.ok === row.total ? ("ok" as const) : row.ok > 0 ? ("partial" as const) : ("down" as const);
-        return { hour: new Date(h * 1000).toISOString(), status, latency_ms: row.avg_latency ? Math.round(row.avg_latency) : null };
-      });
-      return {
-        host,
-        country,
-        uptime_pct: total > 0 ? Math.round((ok / total) * 1000) / 10 : null,
-        avg_latency_ms: latN > 0 ? Math.round(latSum / latN) : null,
-        hours,
-      };
-    });
+    const hosts = summarizeHostProbes(probesRes, probeSince);
+    const regions = summarizeRegionalProbes(probesRes, probeSince);
 
     return c.json(
       {
         releases,
         cleanup: pgCleanup,
         cloud_bucket: cloudSummary,
+        hosts,
         regions,
       },
       200,

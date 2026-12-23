@@ -300,11 +300,19 @@ devRoutes.post("/api/v1/dev/seed", async (c) => {
 
   await c.env.STATUS_DB.batch([
     c.env.STATUS_DB.prepare(
-      `INSERT OR REPLACE INTO status_probes (bucket, host, country, probe, city, asn, http_status, latency_ms)
-       VALUES (?1, 'gizlet.io', 'US', 0, 'New York', 15169, 200, 112),
-              (?1, 'gizlet.io', 'JP', 0, 'Tokyo', 2497, 200, 84),
-              (?1, 'gizlet.io', 'CN', 0, 'Shanghai', 4134, 200, 165),
-              (?1, 'gizlet.cc', 'CN', 0, 'Shenzhen', 4809, 200, 58)`,
+      `INSERT OR REPLACE INTO status_probes (bucket, host, country, probe, region, city, asn, http_status, latency_ms)
+       VALUES (?1, 'gizlet.io', 'US', 0, 'us', 'New York', 15169, 200, 112),
+              (?1, 'gizlet.io', 'JP', 0, 'jp', 'Tokyo', 2497, 200, 84),
+              (?1, 'gizlet.io', 'CN', 1, 'cn-sh', 'Shanghai', 4134, 200, 165),
+              (?1, 'gizlet.io', 'CN', 5, 'cn-fz', 'Fuzhou', 4837, NULL, 420),
+              (?1, 'gizlet.cc', 'US', 0, 'us', 'New York', 15169, 200, 190),
+              (?1, 'gizlet.cc', 'JP', 0, 'jp', 'Tokyo', 2497, 200, 110),
+              (?1, 'gizlet.cc', 'CN', 0, 'cn-bj', 'Beijing', 4808, 200, 58),
+              (?1, 'gizlet.cc', 'CN', 5, 'cn-fz', 'Fuzhou', 4837, NULL, 240),
+              (?1, 'gizlet.cc#ip', 'US', 0, 'us', 'New York', 15169, 200, 185),
+              (?1, 'gizlet.cc#ip', 'JP', 0, 'jp', 'Tokyo', 2497, 200, 105),
+              (?1, 'gizlet.cc#ip', 'CN', 0, 'cn-bj', 'Beijing', 4808, 200, 54),
+              (?1, 'gizlet.cc#ip', 'CN', 5, 'cn-fz', 'Fuzhou', 4837, 200, 88)`,
     ).bind(hourSec),
   ]).catch(() => {});
 

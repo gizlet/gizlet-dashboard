@@ -22,7 +22,13 @@ HTTP 200
 [Asserts]
 jsonpath "$.gizlets.total" >= 7
 jsonpath "$.blog.total" >= 1
-jsonpath "$.probes" count >= 1
+jsonpath "$.probes" count == 3
+jsonpath "$.probes[0].host" == "gizlet.io"
+jsonpath "$.probes[0].uptime_pct" == 100
+jsonpath "$.probes[1].host" == "gizlet.cc"
+jsonpath "$.probes[1].uptime_pct" == 100
+jsonpath "$.probes[2].host" == "gizlet.cc#ip"
+jsonpath "$.probes[2].uptime_pct" == 100
 jsonpath "$.awaiting[0].names['zh-CN']" == "口袋像素合成器"
 jsonpath "$.awaiting[0].shelf" == "app"
 jsonpath "$.registrations" count == 7
@@ -716,7 +722,11 @@ jsonpath "$.releases.os.dev.tag" == "v0.9.1-dev.2"
 jsonpath "$.releases.macos.tag" == "v0.2.1"
 jsonpath "$.releases.windows.tag" == "v0.2.1"
 jsonpath "$.releases.windows.signed" == true
-jsonpath "$.regions" count == 6
+jsonpath "$.hosts" count == 3
+jsonpath "$.hosts[0].uptime_pct" == 100
+jsonpath "$.hosts[1].uptime_pct" == 100
+jsonpath "$.hosts[2].uptime_pct" == 100
+jsonpath "$.regions" count == 12
 
 # Admin sees full audit trail
 GET {{base}}/api/v1/audit-logs?action=gizlet.visibility
