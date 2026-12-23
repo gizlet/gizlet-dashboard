@@ -68,7 +68,7 @@ releaseRoutes.get("/api/v1/releases", (c) =>
           error: r.error,
           warnings: parseJson<string[]>(r.warnings, []),
           mirrored: Boolean(r.mirrored),
-          stuck: ["pending", "mirroring", "checking"].includes(r.status) && now - toMs(r.updated_at) >= STUCK_MS,
+          stuck: ["pending", "mirroring", "checking", "scanning"].includes(r.status) && now - toMs(r.updated_at) >= STUCK_MS,
           scan: r.scan ? { result: r.scan, ...parseJson<Record<string, unknown>>(r.scan_report, {}) } : null,
           published_at: new Date(r.published_at).toISOString(),
           updated_at: new Date(r.updated_at).toISOString(),
@@ -159,26 +159,36 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
 
     let quarantinedCount = 0;
     if (result === "clean") {
-      const changes = await queryExec(
-        pool,
-        `UPDATE releases
-            SET scan = 'clean', scan_report = $1::jsonb,
-                status = CASE WHEN status IN ('quarantined', 'scanning') THEN 'ready' ELSE status END,
-                error = CASE WHEN status IN ('quarantined', 'scanning') THEN NULL ELSE error END,
-                updated_at = now()
-          WHERE repo = $2 AND tag = $3 AND revision = $4 AND status IN ('ready', 'quarantined', 'scanning')`,
-        [reportJson, r.key, tag, rel.revision],
-      );
-      if (!changes) {
+      const updated = await withTransaction(pool, async (tx) => {
+        const locked = await queryOne<Pick<ReleaseRow, "status" | "revision">>(
+          tx,
+          "SELECT status, revision FROM releases WHERE repo = $1 AND tag = $2 FOR UPDATE",
+          [r.key, tag],
+        );
+        if (!locked || locked.revision !== rel.revision || !["ready", "quarantined", "scanning"].includes(locked.status)) {
+          return false;
+        }
+        await tx.query(
+          `UPDATE releases
+              SET scan = 'clean', scan_report = $1::jsonb,
+                  status = CASE WHEN status IN ('quarantined', 'scanning') THEN 'ready' ELSE status END,
+                  error = CASE WHEN status IN ('quarantined', 'scanning') THEN NULL ELSE error END,
+                  updated_at = now()
+            WHERE repo = $2 AND tag = $3 AND revision = $4`,
+          [reportJson, r.key, tag, rel.revision],
+        );
+        await tx.query(
+          `UPDATE scan_jobs
+              SET status = 'complete', stage = 'staff_override', lease_expires_at = NULL,
+                  finished_at = now(), updated_at = now()
+            WHERE repo = $1 AND tag = $2 AND revision = $3 AND status IN ('queued', 'running', 'retry', 'quarantined')`,
+          [r.key, tag, rel.revision],
+        );
+        return true;
+      });
+      if (!updated) {
         return apiError(c, 409, "revision_changed", "release changed while recording scan");
       }
-      await pool.query(
-        `UPDATE scan_jobs
-            SET status = 'complete', stage = 'staff_override', lease_expires_at = NULL,
-                finished_at = now(), updated_at = now()
-          WHERE repo = $1 AND tag = $2 AND revision = $3 AND status IN ('queued', 'running', 'retry', 'quarantined')`,
-        [r.key, tag, rel.revision],
-      );
       await rescore(c.env, r.key);
     } else {
       const errText = `malware scan failed${engine ? ` (${engine})` : ""}${note ? `: ${note}` : ""}`;
