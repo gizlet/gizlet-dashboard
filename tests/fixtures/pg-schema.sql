@@ -1420,7 +1420,7 @@ CREATE TABLE IF NOT EXISTS gizlet_review_jobs (
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
   available_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz
 );
-CREATE UNIQUE INDEX IF NOT EXISTS quality_fixture_one_active ON gizlet_review_jobs(repo,tag,revision,file,dry_run) WHERE status IN ('queued','running','retry');
+CREATE UNIQUE INDEX IF NOT EXISTS quality_fixture_one_active ON gizlet_review_jobs(repo,tag,revision,file,track,dry_run) WHERE status IN ('queued','running','retry');
 CREATE INDEX IF NOT EXISTS quality_fixture_by_package ON gizlet_review_jobs(repo,tag,revision,file,seq DESC) WHERE NOT dry_run;
 CREATE TABLE IF NOT EXISTS gizlet_reviews (
   job_id text PRIMARY KEY REFERENCES gizlet_review_jobs(id) ON DELETE CASCADE,
@@ -1436,28 +1436,87 @@ CREATE TABLE IF NOT EXISTS gizlet_review_appeals (
   resolution text, resolved_by text, created_at timestamptz NOT NULL DEFAULT now(), resolved_at timestamptz,
   UNIQUE(job_id,rule)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS quality_fixture_publication ON gizlet_review_jobs(repo,tag,revision,file,sha256) WHERE source='auto';
-CREATE OR REPLACE VIEW quality_scores AS
- SELECT DISTINCT ON (j.repo,j.tag,j.revision,j.file) j.repo,j.tag,j.revision,j.file,j.target,j.tier,j.sha256,j.seq,r.score,r.grade,j.id AS job_id
+CREATE UNIQUE INDEX IF NOT EXISTS quality_fixture_publication ON gizlet_review_jobs(repo,tag,revision,file,sha256,track) WHERE source='auto';
+CREATE OR REPLACE FUNCTION quality_grade(points integer) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE WHEN points>=95 THEN 'A+' WHEN points>=90 THEN 'A' WHEN points>=80 THEN 'B'
+              WHEN points>=70 THEN 'C' WHEN points>=60 THEN 'D' ELSE 'F' END
+$$;
+CREATE TABLE IF NOT EXISTS quality_tracks (
+  track text PRIMARY KEY CHECK (track IN ('firefly','deep_ai','device_perf')),
+  label text NOT NULL,
+  description text NOT NULL,
+  mode text NOT NULL CHECK (mode IN ('push','pull')),
+  weight double precision NOT NULL CHECK (weight >= 0 AND weight <= 100),
+  enabled boolean NOT NULL DEFAULT true,
+  sort_order integer NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO quality_tracks (track, label, description, mode, weight, enabled, sort_order) VALUES
+  ('firefly', 'Firefly', 'Static and metadata baseline review on Cloudflare Workers AI', 'push', 0.5, true, 1),
+  ('deep_ai', 'Deep AI', 'Deep package, UI, and runtime evaluation via local runner', 'pull', 0.3, true, 2),
+  ('device_perf', 'Device Perf', 'Real handheld R36 hardware performance benchmark', 'pull', 0.2, true, 3)
+ON CONFLICT (track) DO NOTHING;
+CREATE TABLE IF NOT EXISTS quality_formula_config (
+  id integer PRIMARY KEY CHECK (id = 1),
+  version integer NOT NULL DEFAULT 1,
+  mode text NOT NULL CHECK (mode IN ('weighted_mean_renorm')),
+  expression text NOT NULL,
+  rank_factor_base double precision NOT NULL DEFAULT 0.5 CHECK (rank_factor_base >= 0 AND rank_factor_base <= 2),
+  rank_factor_span double precision NOT NULL DEFAULT 0.5 CHECK (rank_factor_span >= 0 AND rank_factor_span <= 2),
+  updated_by text,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+INSERT INTO quality_formula_config (id, version, mode, expression, rank_factor_base, rank_factor_span, updated_by)
+VALUES (1, 1, 'weighted_mean_renorm', 'round(sum(track.score * track.weight) / sum(track.weight)) over completed enabled tracks', 0.5, 0.5, 'system')
+ON CONFLICT (id) DO NOTHING;
+CREATE OR REPLACE VIEW quality_track_scores AS
+ SELECT DISTINCT ON (j.repo,j.tag,j.revision,j.file,j.track)
+        j.repo,j.tag,j.revision,j.file,j.target,j.tier,j.sha256,
+        j.track,j.seq,r.score,r.grade,j.id AS job_id,
+        j.judger_name,j.judger_version,r.created_at
  FROM gizlet_review_jobs j JOIN gizlet_reviews r ON r.job_id=j.id
  WHERE j.status='complete' AND NOT j.dry_run
- ORDER BY j.repo,j.tag,j.revision,j.file,j.seq DESC;
-CREATE OR REPLACE FUNCTION quality_enqueue(k text,t text,rev integer,f text,digest text,who text,trial boolean) RETURNS text LANGUAGE plpgsql AS $$
-DECLARE job text;
+ ORDER BY j.repo,j.tag,j.revision,j.file,j.track,j.seq DESC;
+CREATE OR REPLACE VIEW quality_scores AS
+ WITH ranked AS (
+   SELECT ts.*, first_value(ts.sha256) OVER (PARTITION BY ts.repo,ts.tag,ts.revision,ts.file ORDER BY ts.seq DESC) AS latest_sha256
+   FROM quality_track_scores ts
+ )
+ SELECT r.repo,r.tag,r.revision,r.file,
+        (array_agg(r.target ORDER BY r.seq DESC))[1] AS target,
+        (array_agg(r.tier ORDER BY r.seq DESC))[1] AS tier,
+        r.latest_sha256 AS sha256,
+        max(r.seq) AS seq,
+        round(sum(r.score::double precision * t.weight) / sum(t.weight))::integer AS score,
+        quality_grade(round(sum(r.score::double precision * t.weight) / sum(t.weight))::integer) AS grade,
+        (array_agg(r.job_id ORDER BY r.seq DESC))[1] AS job_id
+ FROM ranked r JOIN quality_tracks t ON t.track=r.track
+ WHERE r.sha256=r.latest_sha256 AND t.enabled AND t.weight > 0
+ GROUP BY r.repo,r.tag,r.revision,r.file,r.latest_sha256
+ HAVING sum(t.weight) > 0;
+DROP FUNCTION IF EXISTS quality_enqueue(text,text,integer,text,text,text,boolean);
+CREATE OR REPLACE FUNCTION quality_enqueue(k text,t text,rev integer,f text,digest text,who text,trial boolean,p_track text DEFAULT 'firefly') RETURNS text LANGUAGE plpgsql AS $$
+DECLARE job text; v_judger text;
 BEGIN
   IF coalesce(who,'')='' THEN RETURN NULL; END IF;
-  INSERT INTO gizlet_review_jobs(repo,tag,revision,file,target,tier,sha256,source,actor,dry_run)
-    SELECT p.repo,p.tag,p.revision,p.file,p.target,p.tier,p.sha256,'manual',who,trial
+  IF p_track NOT IN ('firefly','deep_ai','device_perf') THEN RETURN NULL; END IF;
+  v_judger := CASE p_track WHEN 'deep_ai' THEN 'DeepAI' WHEN 'device_perf' THEN 'DevicePerf' ELSE 'Firefly' END;
+  INSERT INTO gizlet_review_jobs(repo,tag,revision,file,target,tier,sha256,source,actor,dry_run,track,judger_name,judger_version)
+    SELECT p.repo,p.tag,p.revision,p.file,p.target,p.tier,p.sha256,'manual',who,trial,p_track,v_judger,'1.0.0'
     FROM packages p JOIN releases r USING(repo,tag,revision) JOIN gizlets g USING(repo)
     WHERE p.repo=k AND p.tag=t AND p.revision=rev AND p.file=f AND p.sha256=digest AND p.object IS NOT NULL AND r.status='ready' AND r.mirrored AND g.visibility <> 'blocked' AND p.file LIKE '%.gzl'
-    ON CONFLICT (repo,tag,revision,file,dry_run) WHERE status IN ('queued','running','retry') DO UPDATE SET id=gizlet_review_jobs.id
+    ON CONFLICT (repo,tag,revision,file,track,dry_run) WHERE status IN ('queued','running','retry') DO UPDATE SET id=gizlet_review_jobs.id
     RETURNING id INTO job;
   RETURN job;
 END $$;
 CREATE OR REPLACE FUNCTION quality_retry(job text) RETURNS text LANGUAGE sql AS $$
-  UPDATE gizlet_review_jobs j SET status='queued', stage='queued', updated_at=now(), available_at=now(), finished_at=NULL, error=NULL
+  UPDATE gizlet_review_jobs j SET status='queued', stage='queued', worker_id=NULL, lease_expires_at=NULL, updated_at=now(), available_at=now(), finished_at=NULL, error=NULL
   WHERE j.id=job AND j.status='failed'
+    AND NOT EXISTS (SELECT 1 FROM gizlet_review_jobs n WHERE (n.repo,n.tag,n.revision,n.file,n.track,n.dry_run)=(j.repo,j.tag,j.revision,j.file,j.track,j.dry_run) AND n.seq>j.seq)
   RETURNING j.id
+$$;
+CREATE OR REPLACE FUNCTION refresh_all_gizlet_quality_ranks() RETURNS void LANGUAGE sql AS $$
+  SELECT 1 WHERE false;
 $$;
 CREATE OR REPLACE FUNCTION quality_resolve(appeal text, accepted boolean, note text, who text) RETURNS boolean LANGUAGE plpgsql AS $$
 BEGIN

@@ -31,6 +31,7 @@ export interface QualityJob {
   source: string;
   actor: string | null;
   dry_run: boolean;
+  track?: string;
   judger_name: string;
   judger_version: string;
   status: string;
@@ -78,6 +79,28 @@ interface RankRow {
   effective_rank_score: number;
 }
 
+interface FormulaTrack {
+  track: string;
+  label: string;
+  description: string;
+  mode: "push" | "pull";
+  weight: number;
+  enabled: boolean;
+  sort_order: number;
+  updated_at: string | null;
+}
+
+interface FormulaConfig {
+  version: number;
+  mode: string;
+  expression: string;
+  rank_factor_base: number;
+  rank_factor_span: number;
+  updated_by: string | null;
+  updated_at: string | null;
+  tracks: FormulaTrack[];
+}
+
 const statusTone: Record<string, "success" | "warning" | "destructive" | undefined> = {
   complete: "success",
   queued: "warning",
@@ -103,6 +126,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
   const [q, setQ] = React.useState("");
   const [status, setStatus] = React.useState("");
   const [source, setSource] = React.useState("");
+  const [track, setTrack] = React.useState("");
   const [judger, setJudger] = React.useState("");
   const [appealStatus, setAppealStatus] = React.useState("open");
   const [appealQuery, setAppealQuery] = React.useState("");
@@ -118,13 +142,14 @@ export function QualityPage({ session }: { session: SessionInfo }) {
     if (q.trim()) params.set("q", q.trim());
     if (status) params.set("status", status);
     if (source) params.set("source", source);
+    if (track) params.set("track", track);
     if (judger.trim()) params.set("judger_version", judger.trim());
     return params.toString();
-  }, [q, status, source, judger]);
+  }, [q, status, source, track, judger]);
 
   React.useEffect(() => {
     setPage(0);
-  }, [q, status, source, judger]);
+  }, [q, status, source, track, judger]);
 
   const jobsQuery = React.useMemo(() => {
     const params = new URLSearchParams(query);
@@ -145,6 +170,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
     refetchInterval: appealStatus === "open" ? 15_000 : false,
   });
   const ranking = useQuery({ queryKey: ["quality-rank-preview"], queryFn: () => apiFetch<{ rows: RankRow[] }>("/api/v1/quality/rank-preview"), refetchInterval: 30_000 });
+  const formula = useQuery({ queryKey: ["quality-formula"], queryFn: () => apiFetch<FormulaConfig>("/api/v1/quality/formula"), refetchInterval: 60_000 });
 
   const jobDetail = useQuery({
     queryKey: ["quality-job-detail", expandedJob],
@@ -174,7 +200,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
           <h1 className="text-lg font-bold tracking-tight">{t("quality.title")}</h1>
           <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground">{t("quality.subtitle")}</p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => { void jobs.refetch(); if (expandedJob) void jobDetail.refetch(); void stats.refetch(); void appeals.refetch(); void ranking.refetch(); }}>
+        <Button variant="outline" size="sm" onClick={() => { void jobs.refetch(); if (expandedJob) void jobDetail.refetch(); void stats.refetch(); void appeals.refetch(); void ranking.refetch(); void formula.refetch(); }}>
           <RefreshCw className="h-3.5 w-3.5" /> {t("quality.refresh")}
         </Button>
       </div>
@@ -188,6 +214,67 @@ export function QualityPage({ session }: { session: SessionInfo }) {
 
       <Card>
         <CardHeader>
+          <div>
+            <CardTitle>{t("quality.formula")}</CardTitle>
+            <CardDescription>{t("quality.formulaDesc")}</CardDescription>
+          </div>
+          <div className="flex items-center gap-2">
+            <Badge variant="outline" className="font-mono">v{formula.data?.version ?? 1}</Badge>
+            <Badge variant="outline">{t("quality.formulaReadOnly")}</Badge>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 md:grid-cols-2">
+            <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+              <div className="text-[11px] font-semibold text-muted-foreground">{t("quality.formulaExpression")}</div>
+              <code className="mt-1 block break-words font-mono text-[11px]">{formula.data?.expression ?? "—"}</code>
+              <div className="mt-2 text-[11px] text-muted-foreground">{t("quality.formulaMode")}: <span className="font-mono">{formula.data?.mode ?? "—"}</span></div>
+            </div>
+            <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+              <div className="text-[11px] font-semibold text-muted-foreground">{t("quality.formulaRankFactor")}</div>
+              <code className="mt-1 block font-mono text-[11px]">
+                {`${(formula.data?.rank_factor_base ?? 0.5).toFixed(2)} + ${(formula.data?.rank_factor_span ?? 0.5).toFixed(2)} * score / 100`}
+              </code>
+              <div className="mt-2 text-[11px] text-muted-foreground">
+                {t("quality.formulaApiHint")}
+                {formula.data?.updated_at ? ` · ${formatRelative(formula.data.updated_at, "en")}` : ""}
+              </div>
+            </div>
+          </div>
+          <Table>
+            <thead>
+              <tr>
+                <Th>{t("quality.col.track")}</Th>
+                <Th>{t("quality.col.mode")}</Th>
+                <Th>{t("quality.col.weight")}</Th>
+                <Th>{t("quality.col.share")}</Th>
+                <Th>{t("quality.col.status")}</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {(formula.data?.tracks ?? []).map((item) => {
+                const enabledSum = (formula.data?.tracks ?? []).filter((x) => x.enabled).reduce((acc, x) => acc + x.weight, 0);
+                const share = item.enabled && enabledSum > 0 ? (item.weight / enabledSum) * 100 : 0;
+                return (
+                  <tr key={item.track}>
+                    <Td>
+                      <div className="font-medium">{item.label} <span className="font-mono text-[11px] text-muted-foreground">({item.track})</span></div>
+                      <div className="text-[11px] text-muted-foreground">{item.description}</div>
+                    </Td>
+                    <Td><Badge variant="outline" className="font-mono">{item.mode}</Badge></Td>
+                    <Td className="font-mono text-xs">{item.weight.toFixed(2)}</Td>
+                    <Td className="font-mono text-xs">{share.toFixed(1)}%</Td>
+                    <Td><Badge variant={item.enabled ? "success" : "outline"}>{item.enabled ? t("quality.enabled") : t("quality.disabled")}</Badge></Td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </Table>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <div><CardTitle>{t("quality.jobs")}</CardTitle><CardDescription>{t("quality.jobsDesc")}</CardDescription></div>
           <Badge variant="outline" className="font-mono">{t("quality.shown", { count: jobs.data?.jobs.length ?? 0 })}</Badge>
         </CardHeader>
@@ -196,6 +283,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
             <Input className="w-full sm:w-56" value={q} onChange={(event) => setQ(event.target.value)} placeholder={t("quality.searchPlaceholder")} />
             <NativeSelect className="w-full sm:w-auto" value={status} onChange={(event) => setStatus(event.target.value)} aria-label={t("quality.filterStatus")}><option value="">{t("quality.allStatuses")}</option><option value="queued">{t("quality.status.queued")}</option><option value="running">{t("quality.status.running")}</option><option value="retry">{t("quality.status.retry")}</option><option value="complete">{t("quality.status.complete")}</option><option value="failed">{t("quality.status.failed")}</option><option value="stale">{t("quality.status.stale")}</option></NativeSelect>
             <NativeSelect className="w-full sm:w-auto" value={source} onChange={(event) => setSource(event.target.value)} aria-label={t("quality.filterSource")}><option value="">{t("quality.allSources")}</option><option value="auto">{t("quality.automatic")}</option><option value="manual">{t("quality.manual")}</option></NativeSelect>
+            <NativeSelect className="w-full sm:w-auto" value={track} onChange={(event) => setTrack(event.target.value)} aria-label={t("quality.filterTrack")}><option value="">{t("quality.allTracks")}</option><option value="firefly">firefly</option><option value="deep_ai">deep_ai</option><option value="device_perf">device_perf</option></NativeSelect>
             <Input className="w-full sm:w-40" value={judger} onChange={(event) => setJudger(event.target.value)} placeholder={t("quality.judgerVersion")} />
           </div>
           <Table>
@@ -204,7 +292,7 @@ export function QualityPage({ session }: { session: SessionInfo }) {
               {jobs.isLoading ? <tr><Td colSpan={7} className="py-8 text-center text-muted-foreground">{t("quality.loadingQueue")}</Td></tr> : (jobs.data?.jobs ?? []).length === 0 ? <tr><Td colSpan={7} className="py-8 text-center text-muted-foreground">{t("quality.emptyJobs")}</Td></tr> : jobs.data?.jobs.map((job) => (
                 <React.Fragment key={job.id}>
                 <tr className="hover:bg-muted/40">
-                  <Td><button type="button" className="text-left" onClick={() => setExpandedJob(expandedJob === job.id ? null : job.id)}><div className="font-medium">{job.file}</div><div className="font-mono text-[11px] text-muted-foreground">{job.repo}@{job.tag} · r{job.revision} · {job.target}/{job.tier}</div><div className="text-[11px] text-muted-foreground">{job.source}{job.dry_run ? " · dry run" : ""} · {expandedJob === job.id ? t("quality.hideHistory") : t("quality.showHistory")}</div></button></Td>
+                  <Td><button type="button" className="text-left" onClick={() => setExpandedJob(expandedJob === job.id ? null : job.id)}><div className="flex flex-wrap items-center gap-1.5"><span className="font-medium">{job.file}</span><Badge variant="outline" className="font-mono text-[10px]">{job.track ?? "firefly"}</Badge></div><div className="font-mono text-[11px] text-muted-foreground">{job.repo}@{job.tag} · r{job.revision} · {job.target}/{job.tier}</div><div className="text-[11px] text-muted-foreground">{job.source}{job.dry_run ? " · dry run" : ""} · {expandedJob === job.id ? t("quality.hideHistory") : t("quality.showHistory")}</div></button></Td>
                   <Td><div className="flex items-center gap-1.5"><Badge variant={statusTone[job.status]}>{stateLabel(job.status, t)}</Badge>{job.stage && <span className="text-[11px] text-muted-foreground">{job.stage}</span>}</div>{job.error && <div className="mt-1 max-w-xs text-[11px] text-destructive">{job.error}</div>}</Td>
                   <Td><span className="font-mono font-semibold">{scoreLabel(job)}</span>{job.review?.summary && <div className="max-w-[220px] truncate text-[11px] text-muted-foreground" title={job.review.summary}>{job.review.summary}</div>}</Td>
                   <Td><div className="font-mono text-[11px]">{job.judger_name} {job.judger_version}</div><div className="text-[11px] text-muted-foreground">try {job.attempts}</div></Td>
