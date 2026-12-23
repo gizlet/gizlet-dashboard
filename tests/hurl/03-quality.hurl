@@ -34,7 +34,7 @@ dry_run_id: jsonpath "$.job.id"
 jsonpath "$.job.dry_run" == true
 jsonpath "$.job.source" == "manual"
 jsonpath "$.job.judger_name" == "Firefly"
-jsonpath "$.job.judger_version" == "1.0.0"
+jsonpath "$.job.judger_version" == "2.0.0"
 jsonpath "$.delivery" == "sent"
 
 # The package identity is part of the idempotency key for active dry runs.
@@ -218,3 +218,57 @@ HTTP 200
 jsonpath "$.jobs" count == 1
 jsonpath "$.jobs[0].id" == "{{deep_ai_id}}"
 jsonpath "$.jobs[0].track" == "deep_ai"
+
+# Firefly configurable rules and zero-AI recompute API contract
+GET {{base}}/api/v1/quality/firefly-rules
+HTTP 401
+
+GET {{base}}/api/v1/quality/firefly-rules
+Cookie: {{quality_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.version" == 1
+jsonpath "$.rules" count == 20
+jsonpath "$.facts_coverage.total" isInteger
+jsonpath "$.facts_coverage.with_facts" isInteger
+
+PUT {{base}}/api/v1/quality/firefly-rules
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"rules":[{"rule":"Q401","deduction":15},{"rule":"Q405","enabled":false}],"recompute":false}
+HTTP 200
+[Asserts]
+jsonpath "$.version" == 2
+
+POST {{base}}/api/v1/quality/firefly-recompute
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"dry_run":"true"}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+POST {{base}}/api/v1/quality/firefly-recompute
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"dry_run":true}
+HTTP 200
+[Asserts]
+jsonpath "$.dry_run" == true
+jsonpath "$.rules_version" == 2
+jsonpath "$.total" isInteger
+jsonpath "$.before_distribution" exists
+jsonpath "$.after_distribution" exists
+
+POST {{base}}/api/v1/quality/firefly-backfill-facts
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"limit":5}
+HTTP 200
+[Asserts]
+jsonpath "$.scanned" isInteger
+jsonpath "$.backfilled" isInteger

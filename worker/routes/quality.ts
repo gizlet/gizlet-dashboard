@@ -4,6 +4,16 @@ import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
 import { asJson, isPgCode, queryAll, queryOne, sqlBinder, withTransaction, type PgExecutor } from "../lib/pg.ts";
 import { hostedRef, repoRef } from "../lib/repo.ts";
+import {
+  DEFAULT_FIREFLY_RULES,
+  evaluateFireflyRules,
+  FIREFLY_FACTS_SCHEMA,
+  isFireflyRuleId,
+  reweightLegacyFireflyFindings,
+  type FireflyFacts,
+  type FireflyRuleConfig,
+} from "../lib/firefly-rules.ts";
+import { inspectZipFactsForBackfill } from "../lib/zip-facts.ts";
 
 export const qualityRoutes = new Hono<{ Bindings: Env }>();
 
@@ -204,6 +214,467 @@ async function dispatchQuality(
   }).catch(() => console.warn("quality dispatch outcome audit unavailable"));
   return delivery;
 }
+
+function gradeBucket(score: number): string {
+  if (score >= 95) return "A+";
+  if (score >= 90) return "A";
+  if (score >= 80) return "B";
+  if (score >= 70) return "C";
+  if (score >= 60) return "D";
+  return "F";
+}
+
+function emptyDist(): Record<string, number> {
+  return { "A+": 0, A: 0, B: 0, C: 0, D: 0, F: 0 };
+}
+
+function isFireflyFacts(value: unknown): value is FireflyFacts {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as { schema?: unknown }).schema === FIREFLY_FACTS_SCHEMA &&
+    typeof (value as { package_bytes?: unknown }).package_bytes === "number"
+  );
+}
+
+type FireflyRuleRow = {
+  rule: string;
+  category: FireflyRuleConfig["category"];
+  label: string;
+  description: string;
+  deduction: number;
+  enabled: boolean;
+  params: unknown;
+  sort_order: number;
+  updated_at: Date | string;
+};
+
+async function readFireflyRules(pool: PgExecutor) {
+  const [cfg, rows, coverage] = await Promise.all([
+    queryOne<{ version: number; updated_by: string | null; updated_at: Date | string }>(
+      pool,
+      "SELECT version, updated_by, updated_at FROM public.firefly_scoring_config WHERE id = 1",
+    ),
+    queryAll<FireflyRuleRow>(
+      pool,
+      "SELECT rule, category, label, description, deduction, enabled, params, sort_order, updated_at FROM public.firefly_rule_config ORDER BY sort_order ASC, rule ASC",
+    ),
+    queryOne<{ total: string | number; with_facts: string | number }>(
+      pool,
+      `WITH latest AS (
+         SELECT DISTINCT ON (j.repo, j.tag, j.revision, j.file) r.meta
+           FROM public.gizlet_review_jobs j
+           JOIN public.gizlet_reviews r ON r.job_id = j.id
+          WHERE j.track = 'firefly' AND j.status = 'complete' AND NOT j.dry_run
+          ORDER BY j.repo, j.tag, j.revision, j.file, j.seq DESC
+       )
+       SELECT count(*) AS total,
+              count(*) FILTER (WHERE meta ? 'facts') AS with_facts
+         FROM latest`,
+    ),
+  ]);
+  const rules: Array<FireflyRuleConfig & { updated_at: string | null }> = rows.length
+    ? rows
+        .filter((r) => isFireflyRuleId(r.rule))
+        .map((r) => ({
+          rule: r.rule as FireflyRuleConfig["rule"],
+          category: r.category,
+          label: r.label,
+          description: r.description,
+          deduction: Number(r.deduction),
+          enabled: Boolean(r.enabled),
+          params: (r.params && typeof r.params === "object" && !Array.isArray(r.params) ? r.params : {}) as Record<string, number>,
+          sort_order: Number(r.sort_order),
+          updated_at: iso(r.updated_at),
+        }))
+    : DEFAULT_FIREFLY_RULES.map((r) => ({ ...r, params: { ...r.params }, updated_at: null }));
+  return {
+    version: cfg ? Number(cfg.version) : 1,
+    updated_by: cfg?.updated_by ?? "system",
+    updated_at: iso(cfg?.updated_at),
+    facts_coverage: {
+      total: Number(coverage?.total ?? 0),
+      with_facts: Number(coverage?.with_facts ?? 0),
+    },
+    rules,
+  };
+}
+
+async function runFireflyRecompute(
+  pool: PgExecutor,
+  rules: readonly FireflyRuleConfig[],
+  rulesVersion: number,
+  dryRun: boolean,
+) {
+  const [reviews, appeals] = await Promise.all([
+    queryAll<{
+      job_id: string;
+      repo: string;
+      tag: string;
+      file: string;
+      score: number;
+      grade: string;
+      summary: string;
+      findings: unknown;
+      meta: unknown;
+    }>(
+      pool,
+      `SELECT DISTINCT ON (j.repo, j.tag, j.revision, j.file)
+              j.id AS job_id, j.repo, j.tag, j.file, r.score, r.grade, r.summary, r.findings, r.meta
+         FROM public.gizlet_review_jobs j
+         JOIN public.gizlet_reviews r ON r.job_id = j.id
+        WHERE j.track = 'firefly' AND j.status = 'complete' AND NOT j.dry_run
+        ORDER BY j.repo, j.tag, j.revision, j.file, j.seq DESC`,
+    ),
+    queryAll<{ job_id: string; rule: string }>(
+      pool,
+      `SELECT a.job_id, a.rule
+         FROM public.gizlet_review_appeals a
+         JOIN public.gizlet_review_jobs j ON j.id = a.job_id
+        WHERE a.status = 'accepted' AND j.track = 'firefly'`,
+    ),
+  ]);
+
+  const acceptedByJob = new Map<string, Set<string>>();
+  for (const a of appeals) {
+    const set = acceptedByJob.get(a.job_id) ?? new Set<string>();
+    set.add(a.rule);
+    acceptedByJob.set(a.job_id, set);
+  }
+
+  const beforeDist = emptyDist();
+  const afterDist = emptyDist();
+  let beforeSum = 0;
+  let afterSum = 0;
+  let changed = 0;
+  let usedFacts = 0;
+  let usedLegacy = 0;
+  const samples: Array<{ job_id: string; repo: string; tag: string; file: string; before: number; after: number; source: "facts" | "legacy" }> = [];
+
+  for (const row of reviews) {
+    const meta = asJson<Record<string, unknown>>(row.meta, {});
+    const oldFindings = asJson<Array<{ rule: string; severity: string; deduction?: number; evidence?: string; fix?: string }>>(row.findings, []);
+    const originalObj = meta.original && typeof meta.original === "object" && !Array.isArray(meta.original)
+      ? (meta.original as Record<string, unknown>)
+      : null;
+    const legacySource = originalObj && Array.isArray(originalObj.findings)
+      ? (originalObj.findings as Array<{ rule: string; severity: string; deduction?: number; evidence?: string; fix?: string }>)
+      : oldFindings;
+    const acceptedRules = acceptedByJob.get(row.job_id) ?? new Set<string>();
+    const hasFacts = isFireflyFacts(meta.facts);
+    const source: "facts" | "legacy" = hasFacts ? "facts" : "legacy";
+    const result = hasFacts
+      ? evaluateFireflyRules(meta.facts as FireflyFacts, rules, { acceptedRules })
+      : reweightLegacyFireflyFindings(legacySource, rules, { acceptedRules });
+    if (hasFacts) usedFacts++;
+    else usedLegacy++;
+
+    const oldScore = Number(row.score);
+    beforeSum += oldScore;
+    afterSum += result.score;
+    beforeDist[gradeBucket(oldScore)] = (beforeDist[gradeBucket(oldScore)] ?? 0) + 1;
+    afterDist[gradeBucket(result.score)] = (afterDist[gradeBucket(result.score)] ?? 0) + 1;
+
+    if (oldScore !== result.score || row.grade !== result.grade) {
+      changed++;
+      if (samples.length < 15) {
+        samples.push({ job_id: row.job_id, repo: row.repo, tag: row.tag, file: row.file, before: oldScore, after: result.score, source });
+      }
+    }
+
+    if (!dryRun) {
+      const originalSnapshot = { score: oldScore, grade: row.grade, summary: row.summary, findings: oldFindings };
+      await pool.query(
+        `UPDATE public.gizlet_reviews
+            SET score = $2,
+                grade = $3,
+                findings = $4::jsonb,
+                meta = CASE
+                         WHEN COALESCE(meta, '{}'::jsonb) ? 'original'
+                           THEN COALESCE(meta, '{}'::jsonb) || jsonb_build_object('firefly_rules_version', $5::int)
+                         ELSE COALESCE(meta, '{}'::jsonb) || jsonb_build_object('original', $6::jsonb, 'firefly_rules_version', $5::int)
+                       END
+          WHERE job_id = $1`,
+        [row.job_id, result.score, result.grade, JSON.stringify(result.findings), rulesVersion, JSON.stringify(originalSnapshot)],
+      );
+    }
+  }
+
+  if (!dryRun && reviews.length > 0) {
+    await pool.query("SELECT public.refresh_all_gizlet_quality_ranks()");
+  }
+
+  return {
+    dry_run: dryRun,
+    rules_version: rulesVersion,
+    total: reviews.length,
+    changed,
+    used_facts: usedFacts,
+    used_legacy: usedLegacy,
+    avg_before: reviews.length ? Math.round((beforeSum / reviews.length) * 100) / 100 : 0,
+    avg_after: reviews.length ? Math.round((afterSum / reviews.length) * 100) / 100 : 0,
+    before_distribution: beforeDist,
+    after_distribution: afterDist,
+    samples,
+  };
+}
+
+qualityRoutes.get("/api/v1/quality/firefly-rules", (c) =>
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
+    const data = await readFireflyRules(pool);
+    return c.json(data, 200, { "cache-control": "no-store" });
+  }),
+);
+
+qualityRoutes.put("/api/v1/quality/firefly-rules", (c) =>
+  withStaff(c, { role: "admin" }, async (actor, pool) => {
+    const body = (await c.req.json().catch(() => null)) as { rules?: unknown; recompute?: unknown } | null;
+    if (!body || typeof body !== "object" || !Array.isArray(body.rules) || body.rules.length === 0 || body.rules.length > 30) {
+      return apiError(c, 400, "bad_request", "rules must be a non-empty array");
+    }
+    const recompute = body.recompute === true;
+    const seen = new Set<string>();
+    const patches: Array<{ rule: FireflyRuleConfig["rule"]; deduction?: number; enabled?: boolean; params?: Record<string, number> }> = [];
+    for (const item of body.rules) {
+      if (!item || typeof item !== "object") return apiError(c, 400, "bad_request", "each rule entry must be an object");
+      const entry = item as Record<string, unknown>;
+      if (!isFireflyRuleId(entry.rule) || seen.has(entry.rule)) {
+        return apiError(c, 400, "bad_request", "invalid or duplicate rule id");
+      }
+      seen.add(entry.rule);
+      const patch: { rule: FireflyRuleConfig["rule"]; deduction?: number; enabled?: boolean; params?: Record<string, number> } = { rule: entry.rule };
+      if (entry.deduction !== undefined) {
+        const d = Number(entry.deduction);
+        if (!Number.isInteger(d) || d < 0 || d > 100) {
+          return apiError(c, 400, "bad_request", "deduction must be an integer between 0 and 100");
+        }
+        patch.deduction = d;
+      }
+      if (entry.enabled !== undefined) {
+        if (typeof entry.enabled !== "boolean") return apiError(c, 400, "bad_request", "enabled must be boolean");
+        patch.enabled = entry.enabled;
+      }
+      if (entry.params !== undefined) {
+        if (!entry.params || typeof entry.params !== "object" || Array.isArray(entry.params)) {
+          return apiError(c, 400, "bad_request", "params must be a numeric object");
+        }
+        const cleaned: Record<string, number> = {};
+        for (const [k, v] of Object.entries(entry.params as Record<string, unknown>)) {
+          if (!/^[a-z0-9_]{1,40}$/.test(k)) return apiError(c, 400, "bad_request", "invalid param key");
+          const num = Number(v);
+          if (!Number.isFinite(num) || num < 0 || num > 100_000_000_000) {
+            return apiError(c, 400, "bad_request", "param value must be a non-negative finite number");
+          }
+          cleaned[k] = num;
+        }
+        patch.params = cleaned;
+      }
+      patches.push(patch);
+    }
+
+    const result = await withTransaction(pool, async (tx) => {
+      await queryAll(tx, "SELECT rule FROM public.firefly_rule_config FOR UPDATE");
+      await queryOne(tx, "SELECT id FROM public.firefly_scoring_config WHERE id = 1 FOR UPDATE");
+      const before = await readFireflyRules(tx);
+      const map = new Map(before.rules.map((r) => [r.rule, { ...r, params: { ...r.params } }]));
+      for (const patch of patches) {
+        const cur = map.get(patch.rule);
+        if (!cur) continue;
+        if (patch.deduction !== undefined) cur.deduction = patch.deduction;
+        if (patch.enabled !== undefined) cur.enabled = patch.enabled;
+        if (patch.params !== undefined) cur.params = { ...cur.params, ...patch.params };
+        await tx.query(
+          `UPDATE public.firefly_rule_config
+              SET deduction = $2, enabled = $3, params = $4::jsonb, updated_at = now()
+            WHERE rule = $1`,
+          [patch.rule, cur.deduction, cur.enabled, JSON.stringify(cur.params)],
+        );
+      }
+      await tx.query(
+        `UPDATE public.firefly_scoring_config
+            SET version = version + 1, updated_by = $1, updated_at = now()
+          WHERE id = 1`,
+        [actor.userId ?? actor.actorType],
+      );
+      const after = await readFireflyRules(tx);
+      const recomputeSummary = recompute ? await runFireflyRecompute(tx, after.rules, after.version, false) : null;
+      await writeAudit(
+        c.env,
+        c.req.raw,
+        actor,
+        {
+          action: "quality.firefly_rules.update",
+          targetType: "firefly_rules",
+          targetId: "default",
+          before: { version: before.version, rules: before.rules.map((r) => ({ rule: r.rule, deduction: r.deduction, enabled: r.enabled, params: r.params })) },
+          after: { version: after.version, rules: after.rules.map((r) => ({ rule: r.rule, deduction: r.deduction, enabled: r.enabled, params: r.params })), recomputed: recomputeSummary?.changed ?? 0 },
+        },
+        tx,
+      );
+      return { ...after, recompute: recomputeSummary };
+    });
+
+    return c.json(result, 200, { "cache-control": "no-store" });
+  }),
+);
+
+qualityRoutes.post("/api/v1/quality/firefly-recompute", (c) =>
+  withStaff(c, { role: "admin" }, async (actor, pool) => {
+    const body = (await c.req.json().catch(() => null)) as { dry_run?: unknown } | null;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return apiError(c, 400, "bad_request", "JSON object body is required");
+    }
+    if (body.dry_run !== undefined && typeof body.dry_run !== "boolean") {
+      return apiError(c, 400, "bad_request", "dry_run must be a boolean");
+    }
+    const dryRun = body.dry_run === true;
+    if (dryRun) {
+      const cfg = await readFireflyRules(pool);
+      const summary = await runFireflyRecompute(pool, cfg.rules, cfg.version, true);
+      return c.json(summary, 200, { "cache-control": "no-store" });
+    }
+    const summary = await withTransaction(pool, async (tx) => {
+      await queryOne(tx, "SELECT id FROM public.firefly_scoring_config WHERE id = 1 FOR SHARE");
+      const cfg = await readFireflyRules(tx);
+      const res = await runFireflyRecompute(tx, cfg.rules, cfg.version, false);
+      await writeAudit(
+        c.env,
+        c.req.raw,
+        actor,
+        {
+          action: "quality.firefly_recompute",
+          targetType: "firefly_rules",
+          targetId: "default",
+          after: { rules_version: res.rules_version, total: res.total, changed: res.changed, avg_before: res.avg_before, avg_after: res.avg_after, used_facts: res.used_facts, used_legacy: res.used_legacy },
+        },
+        tx,
+      );
+      return res;
+    });
+    return c.json(summary, 200, { "cache-control": "no-store" });
+  }),
+);
+
+qualityRoutes.post("/api/v1/quality/firefly-backfill-facts", (c) =>
+  withStaff(c, { role: "admin" }, async (actor, pool) => {
+    const body = (await c.req.json().catch(() => ({}))) as { limit?: unknown; after_seq?: unknown; only_missing?: unknown } | null;
+    const limit = Math.min(50, Math.max(1, Math.trunc(Number(body?.limit ?? 20)) || 20));
+    const afterSeq = Math.max(0, Math.trunc(Number(body?.after_seq ?? 0)) || 0);
+    const onlyMissing = body?.only_missing !== false;
+
+    const rows = await queryAll<{
+      job_id: string;
+      seq: number | string;
+      repo: string;
+      tag: string;
+      revision: number;
+      file: string;
+      target: string;
+      tier: string;
+      object: string | null;
+      size: number | string | null;
+      spec_json: unknown;
+      shared_java8: boolean;
+      has_facts: boolean;
+    }>(
+      pool,
+      `WITH latest AS (
+         SELECT DISTINCT ON (j.repo, j.tag, j.revision, j.file)
+                j.id AS job_id, j.seq, j.repo, j.tag, j.revision, j.file, j.target, j.tier,
+                p.object, p.size, rel.spec_json,
+                (r.meta ? 'facts') AS has_facts,
+                EXISTS (
+                  SELECT 1 FROM public.gizlets rt
+                    JOIN public.releases rr ON rr.repo = rt.repo AND rr.tag = rt.stable_tag
+                    JOIN public.packages rp ON (rp.repo, rp.tag, rp.revision) = (rr.repo, rr.tag, rr.revision)
+                   WHERE rt.repo = 'github.com/gizlet/runtime-java8' AND rt.kind = 'runtime'
+                     AND rt.visibility = 'listed' AND rt.publish AND NOT rt.private
+                     AND rr.status = 'ready' AND rr.mirrored
+                     AND rp.target = p.target AND (rp.tier = p.tier OR rp.tier = 'lite') AND rp.object IS NOT NULL
+                ) AS shared_java8
+           FROM public.gizlet_review_jobs j
+           JOIN public.gizlet_reviews r ON r.job_id = j.id
+           LEFT JOIN public.packages p ON (p.repo, p.tag, p.revision, p.file) = (j.repo, j.tag, j.revision, j.file)
+           LEFT JOIN public.releases rel ON (rel.repo, rel.tag, rel.revision) = (j.repo, j.tag, j.revision)
+          WHERE j.track = 'firefly' AND j.status = 'complete' AND NOT j.dry_run
+          ORDER BY j.repo, j.tag, j.revision, j.file, j.seq DESC
+       )
+       SELECT * FROM latest
+        WHERE seq > $1
+          ${onlyMissing ? "AND NOT has_facts" : ""}
+        ORDER BY seq ASC
+        LIMIT $2`,
+      [afterSeq, limit],
+    );
+
+    let backfilled = 0;
+    let skipped = 0;
+    let failed = 0;
+    let nextAfterSeq: number | null = null;
+    const errors: Array<{ job_id: string; repo: string; reason: string }> = [];
+    const updates: Array<{ job_id: string; facts: FireflyFacts }> = [];
+
+    for (const row of rows) {
+      const seq = Number(row.seq);
+      nextAfterSeq = seq;
+      const size = Number(row.size ?? 0);
+      if (!row.object || !Number.isFinite(size) || size <= 0) {
+        skipped++;
+        continue;
+      }
+      try {
+        const facts = await inspectZipFactsForBackfill(c.env, {
+          object: row.object,
+          size,
+          target: row.target,
+          tier: row.tier,
+          file: row.file,
+          spec: row.spec_json,
+          sharedJava8: Boolean(row.shared_java8),
+        });
+        updates.push({ job_id: row.job_id, facts });
+      } catch (err) {
+        failed++;
+        if (errors.length < 10) {
+          errors.push({ job_id: row.job_id, repo: row.repo, reason: err instanceof Error ? err.message.slice(0, 80) : "inspect_failed" });
+        }
+      }
+    }
+
+    if (updates.length > 0) {
+      await withTransaction(pool, async (tx) => {
+        for (const u of updates) {
+          await tx.query(
+            `UPDATE public.gizlet_reviews
+                SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('facts', $2::jsonb)
+              WHERE job_id = $1`,
+            [u.job_id, JSON.stringify(u.facts)],
+          );
+        }
+        backfilled = updates.length;
+        await writeAudit(
+          c.env,
+          c.req.raw,
+          actor,
+          {
+            action: "quality.firefly_backfill_facts",
+            targetType: "firefly_rules",
+            targetId: "default",
+            after: { scanned: rows.length, backfilled, skipped, failed, after_seq: afterSeq, next_after_seq: nextAfterSeq },
+          },
+          tx,
+        );
+      });
+    }
+
+    return c.json(
+      { scanned: rows.length, backfilled, skipped, failed, next_after_seq: rows.length === limit ? nextAfterSeq : null, errors },
+      200,
+      { "cache-control": "no-store" },
+    );
+  }),
+);
 
 qualityRoutes.get("/api/v1/quality/formula", (c) =>
   withStaff(c, { role: "curator" }, async (_actor, pool) => {
