@@ -384,14 +384,19 @@ async function runFireflyRecompute(
     }
 
     if (!dryRun) {
-      const nextMeta: Record<string, unknown> = meta.original
-        ? { ...meta, firefly_rules_version: rulesVersion }
-        : { ...meta, original: { score: oldScore, grade: row.grade, summary: row.summary, findings: oldFindings }, firefly_rules_version: rulesVersion };
+      const originalSnapshot = { score: oldScore, grade: row.grade, summary: row.summary, findings: oldFindings };
       await pool.query(
         `UPDATE public.gizlet_reviews
-            SET score = $2, grade = $3, findings = $4::jsonb, meta = $5::jsonb
+            SET score = $2,
+                grade = $3,
+                findings = $4::jsonb,
+                meta = CASE
+                         WHEN COALESCE(meta, '{}'::jsonb) ? 'original'
+                           THEN COALESCE(meta, '{}'::jsonb) || jsonb_build_object('firefly_rules_version', $5::int)
+                         ELSE COALESCE(meta, '{}'::jsonb) || jsonb_build_object('original', $6::jsonb, 'firefly_rules_version', $5::int)
+                       END
           WHERE job_id = $1`,
-        [row.job_id, result.score, result.grade, JSON.stringify(result.findings), JSON.stringify(nextMeta)],
+        [row.job_id, result.score, result.grade, JSON.stringify(result.findings), rulesVersion, JSON.stringify(originalSnapshot)],
       );
     }
   }
