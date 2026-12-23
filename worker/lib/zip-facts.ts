@@ -20,7 +20,7 @@ const SCRIPT_NAME = /(?:^|\/)(?:run|start|launch|launcher|install|setup|boot|ini
 const BUILD_ARTIFACT = /(?:^|\/)(?:\.git|node_modules|target\/debug|target\/incremental|__pycache__|\.gradle|dist\/debug)(?:\/|$)|\.(?:o|pdb|ilk|pyc)$/i;
 const CACHE_PATH = /(?:^|\/)(?:cache|caches|\.cache|tmp|temp|__pycache__)(?:\/|$)/i;
 const CLUTTER_PATH = /(?:^|\/)(?:\.DS_Store|Thumbs\.db|__MACOSX)(?:\/|$)/i;
-const CROSS_PLATFORM_BIN = /\.(?:exe|dll|dmg)$/i;
+const CROSS_PLATFORM_BIN = /\.(?:dmg|msi|pkg)$/i;
 const JAVA_PATH = /(?:^|\/)(?:jre|jdk|java(?:8|[-_]?8)?|runtime-java8)(?:\/|$)|(?:^|\/)(?:bin\/)?java(?:\.exe)?$/i;
 const JAVA8_ARCHIVE = /(?:jre|openjdk|temurin|zulu)[-_]?8(?:u|[._-]).*\.(?:zip|tar|gz|xz|sqfs|squashfs)$/i;
 const SHARED_JAVA = /(?:runtime[-_]?java8|java[-_]?8|shared[^\n]{0,32}java\s*8)/i;
@@ -103,7 +103,7 @@ async function readDirectory(bucket: R2Bucket, key: string, size: number): Promi
     if (p + 46 + nameLen + extraLen > dir.length) break;
     const raw = dir.subarray(p + 46, p + 46 + nameLen);
     entries.push({
-      name: safeName(decoder.decode(raw)),
+      name: decoder.decode(raw),
       method: dv.getUint16(p + 10, true),
       compressed: dv.getUint32(p + 20, true),
       size: dv.getUint32(p + 24, true),
@@ -222,7 +222,7 @@ export async function inspectZipFactsForBackfill(
     textCount++;
     const content = await readEntryText(env.BUCKET, input.object, entry, Math.min(MAX_TEXT_ENTRY, MAX_TEXT_TOTAL - usedText));
     if (content === null) continue;
-    textFiles[entry.name] = content.slice(0, MAX_TEXT_ENTRY);
+    textFiles[safeName(entry.name)] = content.slice(0, MAX_TEXT_ENTRY);
     usedText += content.length;
   }
 

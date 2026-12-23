@@ -355,12 +355,18 @@ async function runFireflyRecompute(
   for (const row of reviews) {
     const meta = asJson<Record<string, unknown>>(row.meta, {});
     const oldFindings = asJson<Array<{ rule: string; severity: string; deduction?: number; evidence?: string; fix?: string }>>(row.findings, []);
+    const originalObj = meta.original && typeof meta.original === "object" && !Array.isArray(meta.original)
+      ? (meta.original as Record<string, unknown>)
+      : null;
+    const legacySource = originalObj && Array.isArray(originalObj.findings)
+      ? (originalObj.findings as Array<{ rule: string; severity: string; deduction?: number; evidence?: string; fix?: string }>)
+      : oldFindings;
     const acceptedRules = acceptedByJob.get(row.job_id) ?? new Set<string>();
     const hasFacts = isFireflyFacts(meta.facts);
     const source: "facts" | "legacy" = hasFacts ? "facts" : "legacy";
     const result = hasFacts
       ? evaluateFireflyRules(meta.facts as FireflyFacts, rules, { acceptedRules })
-      : reweightLegacyFireflyFindings(oldFindings, rules, { acceptedRules });
+      : reweightLegacyFireflyFindings(legacySource, rules, { acceptedRules });
     if (hasFacts) usedFacts++;
     else usedLegacy++;
 
@@ -596,6 +602,7 @@ qualityRoutes.post("/api/v1/quality/firefly-backfill-facts", (c) =>
     let failed = 0;
     let nextAfterSeq: number | null = null;
     const errors: Array<{ job_id: string; repo: string; reason: string }> = [];
+    const updates: Array<{ job_id: string; facts: FireflyFacts }> = [];
 
     for (const row of rows) {
       const seq = Number(row.seq);
@@ -615,13 +622,7 @@ qualityRoutes.post("/api/v1/quality/firefly-backfill-facts", (c) =>
           spec: row.spec_json,
           sharedJava8: Boolean(row.shared_java8),
         });
-        await pool.query(
-          `UPDATE public.gizlet_reviews
-              SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('facts', $2::jsonb)
-            WHERE job_id = $1`,
-          [row.job_id, JSON.stringify(facts)],
-        );
-        backfilled++;
+        updates.push({ job_id: row.job_id, facts });
       } catch (err) {
         failed++;
         if (errors.length < 10) {
@@ -630,13 +631,30 @@ qualityRoutes.post("/api/v1/quality/firefly-backfill-facts", (c) =>
       }
     }
 
-    if (backfilled > 0) {
-      await writeAudit(c.env, c.req.raw, actor, {
-        action: "quality.firefly_backfill_facts",
-        targetType: "firefly_rules",
-        targetId: "default",
-        after: { scanned: rows.length, backfilled, skipped, failed, after_seq: afterSeq, next_after_seq: nextAfterSeq },
-      }).catch(() => console.warn("firefly backfill audit unavailable"));
+    if (updates.length > 0) {
+      await withTransaction(pool, async (tx) => {
+        for (const u of updates) {
+          await tx.query(
+            `UPDATE public.gizlet_reviews
+                SET meta = COALESCE(meta, '{}'::jsonb) || jsonb_build_object('facts', $2::jsonb)
+              WHERE job_id = $1`,
+            [u.job_id, JSON.stringify(u.facts)],
+          );
+        }
+        backfilled = updates.length;
+        await writeAudit(
+          c.env,
+          c.req.raw,
+          actor,
+          {
+            action: "quality.firefly_backfill_facts",
+            targetType: "firefly_rules",
+            targetId: "default",
+            after: { scanned: rows.length, backfilled, skipped, failed, after_seq: afterSeq, next_after_seq: nextAfterSeq },
+          },
+          tx,
+        );
+      });
     }
 
     return c.json(

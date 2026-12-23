@@ -38,7 +38,7 @@ export const DEFAULT_FIREFLY_RULES: readonly FireflyRuleConfig[] = [
   { rule: "Q101", category: "runtime", label: "Bundled shared Java 8", description: "Package bundles a Java 8 runtime even though shared runtime-java8 is available", deduction: 25, enabled: true, params: {}, sort_order: 60 },
   { rule: "Q102", category: "runtime", label: "Redundant system libs", description: "Package carries shared/system libc, libm, libstdc++, libgcc_s, or ld-linux", deduction: 10, enabled: true, params: {}, sort_order: 70 },
   { rule: "Q103", category: "runtime", label: "Runtime extracted to saves", description: "Startup script extracts a Java runtime into GIZLET_SAVE_DIR", deduction: 25, enabled: true, params: {}, sort_order: 80 },
-  { rule: "Q104", category: "runtime", label: "Cross-platform binaries", description: "Linux package includes unused .exe, .dll, or .dmg binaries", deduction: 10, enabled: true, params: {}, sort_order: 90 },
+  { rule: "Q104", category: "runtime", label: "Cross-platform installers", description: "Linux package includes unused .dmg, .msi, or .pkg installers", deduction: 10, enabled: true, params: {}, sort_order: 90 },
   { rule: "Q201", category: "hygiene", label: "Package size limit", description: "Package exceeds declared max_size or default 512 MB / 1 GB thresholds", deduction: 20, enabled: true, params: { warn_bytes: 268435456, issue_bytes: 536870912, severe_bytes: 1073741824, severe_deduction: 30 }, sort_order: 100 },
   { rule: "Q202", category: "hygiene", label: "Duplicate ZIP entries", description: "Archive lists the same entry path more than once", deduction: 10, enabled: true, params: {}, sort_order: 110 },
   { rule: "Q203", category: "hygiene", label: "Build artifacts", description: "Package includes .git, node_modules, target/debug, __pycache__, .o, .pdb, or .pyc", deduction: 15, enabled: true, params: {}, sort_order: 120 },
@@ -264,9 +264,9 @@ export function evaluateFireflyRules(
     } else if (facts.shared_java8_available && !facts.declares_shared_java8 && facts.has_java_bin) {
       push(
         "Q101",
-        "issue",
-        `package bundles ${facts.java_file_count} Java runtime file${facts.java_file_count === 1 ? "" : "s"} (${facts.java_bytes} bytes) while a shared Java 8 JRE is available for this target`,
-        "Use github.com/gizlet/runtime-java8 if compatible instead of bundling a full JRE.",
+        "warning",
+        `package bundles ${facts.java_file_count} Java runtime file${facts.java_file_count === 1 ? "" : "s"} (${facts.java_bytes} bytes); version compatibility with shared Java 8 could not be confirmed`,
+        "Use github.com/gizlet/runtime-java8 if this app runs on Java 8 instead of bundling a JRE.",
         facts.java_sample.map((p) => `zip:${p}`),
       );
     }
@@ -293,8 +293,8 @@ export function evaluateFireflyRules(
     push(
       "Q104",
       "issue",
-      `Linux package contains unused non-Linux binaries: ${facts.cross_platform_files.slice(0, 4).join(", ")}`,
-      "Exclude Windows/macOS executables and installers from Linux handheld release archives.",
+      `Linux package contains unused non-Linux installer/bundle files: ${facts.cross_platform_files.slice(0, 4).join(", ")}`,
+      "Exclude macOS/Windows installers (.dmg, .msi, .pkg) from Linux handheld release archives.",
       facts.cross_platform_files.slice(0, 6).map((p) => `zip:${p}`),
     );
   }
