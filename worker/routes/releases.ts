@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { fromMs, queryAll, queryExec, queryOne, sqlBinder, toMs } from "../lib/pg.ts";
+import { fromMs, queryAll, queryExec, queryOne, sqlBinder, toMs, withTransaction } from "../lib/pg.ts";
 import { hostedRef, repoRef } from "../lib/repo.ts";
 import { parseJson, reportInfected, requeueRelease, type PackageRow, type ReleaseRow } from "../lib/registry.ts";
 import { rescore } from "../lib/score.ts";
@@ -236,41 +236,64 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/rescan`, (c) =>
     const tag = c.req.param("tag");
     if (!r || !tag) return apiError(c, 404, "not_found", "invalid release reference");
 
-    const rel = await queryOne<Pick<ReleaseRow, "status" | "revision">>(
-      pool,
-      "SELECT status, revision FROM releases WHERE repo = $1 AND tag = $2",
-      [r.key, tag],
-    );
-    if (!rel) return apiError(c, 404, "not_found", `${r.key} has no indexed release ${tag}`);
-    if (!["ready", "quarantined", "scanning"].includes(rel.status)) {
-      return apiError(c, 409, "not_scannable", "only ready, scanning, or quarantined releases can be rescanned");
+    const txResult = await withTransaction(pool, async (tx) => {
+      const rel = await queryOne<Pick<ReleaseRow, "status" | "revision">>(
+        tx,
+        "SELECT status, revision FROM releases WHERE repo = $1 AND tag = $2 FOR UPDATE",
+        [r.key, tag],
+      );
+      if (!rel) return { error: "not_found" as const };
+      if (!["ready", "quarantined", "scanning"].includes(rel.status)) {
+        return { error: "not_scannable" as const };
+      }
+
+      const mode = rel.status === "quarantined" || rel.status === "scanning" ? "enforce" : "shadow";
+      const job = await queryOne<{ id: string }>(
+        tx,
+        `INSERT INTO scan_jobs (repo, tag, revision, mode, status, stage)
+         VALUES ($1, $2, $3, $4, 'queued', 'queued')
+         ON CONFLICT (repo, tag, revision) WHERE status IN ('queued', 'running', 'retry')
+         DO UPDATE SET id = scan_jobs.id
+         RETURNING id`,
+        [r.key, tag, rel.revision, mode],
+      );
+      if (!job) return { error: "rescan_failed" as const };
+
+      await tx.query(
+        `UPDATE releases
+            SET status = CASE WHEN status = 'quarantined' THEN 'scanning' ELSE status END,
+                scan_queued_at = now(),
+                updated_at = now()
+          WHERE repo = $1 AND tag = $2 AND revision = $3`,
+        [r.key, tag, rel.revision],
+      );
+
+      await writeAudit(
+        c.env,
+        c.req.raw,
+        actor,
+        {
+          action: "release.rescan",
+          targetType: "release",
+          targetId: `${r.key}@${tag}`,
+          before: { status: rel.status, revision: rel.revision },
+          after: { job_id: job.id, mode, delivery: "pending" },
+        },
+        tx,
+      );
+      return { id: job.id, revision: rel.revision, mode };
+    });
+
+    if ("error" in txResult) {
+      if (txResult.error === "not_found") return apiError(c, 404, "not_found", `${r.key} has no indexed release ${tag}`);
+      if (txResult.error === "not_scannable") return apiError(c, 409, "not_scannable", "only ready, scanning, or quarantined releases can be rescanned");
+      return apiError(c, 409, "rescan_failed", "could not enqueue scan job");
     }
-
-    const mode = rel.status === "quarantined" || rel.status === "scanning" ? "enforce" : "shadow";
-    const job = await queryOne<{ id: string }>(
-      pool,
-      `INSERT INTO scan_jobs (repo, tag, revision, mode, status, stage)
-       VALUES ($1, $2, $3, $4, 'queued', 'queued')
-       ON CONFLICT (repo, tag, revision) WHERE status IN ('queued', 'running', 'retry')
-       DO UPDATE SET id = scan_jobs.id
-       RETURNING id`,
-      [r.key, tag, rel.revision, mode],
-    );
-    if (!job) return apiError(c, 409, "rescan_failed", "could not enqueue scan job");
-
-    await pool.query(
-      `UPDATE releases
-          SET status = CASE WHEN status = 'quarantined' THEN 'scanning' ELSE status END,
-              scan_queued_at = now(),
-              updated_at = now()
-        WHERE repo = $1 AND tag = $2 AND revision = $3`,
-      [r.key, tag, rel.revision],
-    );
 
     let delivery: "sent" | "pending" = "pending";
     if (c.env.SCAN) {
       try {
-        await c.env.SCAN.send({ id: job.id, repo: r.key, tag, revision: rel.revision });
+        await c.env.SCAN.send({ id: txResult.id, repo: r.key, tag, revision: txResult.revision });
         delivery = "sent";
       } catch {
         delivery = "pending";
@@ -278,13 +301,14 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/rescan`, (c) =>
     }
 
     await writeAudit(c.env, c.req.raw, actor, {
-      action: "release.rescan",
-      targetType: "release",
-      targetId: `${r.key}@${tag}`,
-      before: { status: rel.status, revision: rel.revision },
-      after: { job_id: job.id, mode, delivery },
-    });
+      action: "release.rescan.dispatch",
+      targetType: "scan_job",
+      targetId: txResult.id,
+      before: { delivery: "pending" },
+      after: { delivery },
+      reason: delivery === "pending" ? "dispatch deferred" : null,
+    }).catch(() => console.warn("rescan dispatch outcome audit unavailable"));
 
-    return c.json({ job_id: job.id, delivery, mode }, 202, { "cache-control": "no-store" });
+    return c.json({ job_id: txResult.id, delivery, mode: txResult.mode }, 202, { "cache-control": "no-store" });
   }),
 );

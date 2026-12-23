@@ -149,7 +149,20 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
              SELECT s.id, s.repo, s.tag, s.revision, s.status, s.stage, s.attempts, s.worker_id, s.error,
                     s.updated_at, s.available_at, s.lease_expires_at
                FROM public.scan_jobs s
-              WHERE s.status IN ('queued', 'running', 'retry', 'quarantined')
+              WHERE s.status IN ('queued', 'running', 'retry')
+                 OR (
+                   s.status = 'quarantined'
+                   AND EXISTS (
+                     SELECT 1 FROM public.releases cur
+                      WHERE cur.repo = s.repo AND cur.tag = s.tag AND cur.revision = s.revision
+                        AND cur.status = 'quarantined'
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM public.scan_jobs newer
+                      WHERE newer.repo = s.repo AND newer.tag = s.tag AND newer.revision = s.revision
+                        AND newer.seq > s.seq
+                   )
+                 )
              UNION ALL
              SELECT r.repo || '@' || r.tag || '#r' || r.revision, r.repo, r.tag, r.revision,
                     r.status, r.status, COALESCE(r.scan_attempts, 1), NULL::text, r.error,
