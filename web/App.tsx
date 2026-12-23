@@ -10,6 +10,7 @@ import { OverviewPage } from "@/pages/OverviewPage";
 import { GizletsPage } from "@/pages/GizletsPage";
 import { ReleasesPage } from "@/pages/ReleasesPage";
 import { QualityPage } from "@/pages/QualityPage";
+import { QueuesPage } from "@/pages/QueuesPage";
 import { BlogPage } from "@/pages/BlogPage";
 import { ModerationPage } from "@/pages/ModerationPage";
 import { HandheldsPage } from "@/pages/HandheldsPage";
@@ -74,6 +75,16 @@ function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: (
           path="/releases"
           element={
             session.abilities.releases_read ? <ReleasesPage session={session} /> : <Navigate to="/overview" replace />
+          }
+        />
+        <Route
+          path="/queues"
+          element={
+            session.abilities.releases_read || session.abilities.quality ? (
+              <QueuesPage session={session} />
+            ) : (
+              <Navigate to="/overview" replace />
+            )
           }
         />
         <Route

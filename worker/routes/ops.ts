@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { listAuditLogs, writeAudit } from "../audit.ts";
-import { queryAll, queryExec, queryOne } from "../lib/pg.ts";
+import { queryAll, queryExec, queryOne, toMs } from "../lib/pg.ts";
 import { readPlatformReleases } from "../lib/releases-r2.ts";
 
 export const opsRoutes = new Hono<{ Bindings: Env }>();
@@ -15,6 +15,320 @@ interface RegionalProbeRow {
   ok: number;
   avg_latency: number | null;
 }
+
+export interface QueueTaskItem {
+  id: string;
+  repo: string;
+  tag: string;
+  file: string | null;
+  status: string;
+  stage: string | null;
+  attempts: number;
+  worker_id: string | null;
+  error: string | null;
+  updated_at: string;
+  available_at: string | null;
+  lease_expires_at: string | null;
+  stuck: boolean;
+}
+
+export interface QueueStatus {
+  id: "mirror" | "scan" | "firefly" | "deep_ai" | "device_perf";
+  mode: "push" | "pull";
+  queue_name: string;
+  queued: number;
+  running: number;
+  retry: number;
+  backlog: number;
+  stuck: number;
+  failed_24h: number;
+  completed_24h: number;
+  oldest_queued_at: string | null;
+  active_jobs: QueueTaskItem[];
+}
+
+const MIRROR_STUCK_MS = 30 * 60 * 1000;
+const SCAN_STUCK_MS = 20 * 60 * 1000;
+const REVIEW_OVERDUE_MS = 5 * 60 * 1000;
+const REVIEW_LEASE_MS = 20 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ACTIVE_LIMIT = 15;
+
+function isoOrNull(value: Date | string | null | undefined): string | null {
+  return value ? new Date(value).toISOString() : null;
+}
+
+opsRoutes.get("/api/v1/ops/queues", (c) =>
+  withStaff(c, { role: "curator" }, async (_actor, pool) => {
+    const now = Date.now();
+    const mirrorCutoff = new Date(now - MIRROR_STUCK_MS);
+    const scanCutoff = new Date(now - SCAN_STUCK_MS);
+    const reviewOverdueCutoff = new Date(now - REVIEW_OVERDUE_MS);
+    const dayAgo = new Date(now - DAY_MS);
+
+    const [mirrorCounts, mirrorActive, scanCounts, scanActive, reviewCounts, reviewActive] = await Promise.all([
+      queryOne<{
+        queued: string | number;
+        running: string | number;
+        backlog: string | number;
+        stuck: string | number;
+        failed_24h: string | number;
+        completed_24h: string | number;
+        oldest_queued_at: Date | string | null;
+      }>(
+        pool,
+        `SELECT
+           count(*) FILTER (WHERE status = 'pending') AS queued,
+           count(*) FILTER (WHERE status IN ('mirroring', 'checking')) AS running,
+           count(*) FILTER (WHERE status IN ('pending', 'mirroring', 'checking') AND updated_at <= $1) AS backlog,
+           count(*) FILTER (WHERE status IN ('pending', 'mirroring', 'checking') AND updated_at <= $1) AS stuck,
+           count(*) FILTER (WHERE status = 'failed' AND updated_at >= $2) AS failed_24h,
+           count(*) FILTER (WHERE status = 'ready' AND updated_at >= $2) AS completed_24h,
+           min(updated_at) FILTER (WHERE status = 'pending') AS oldest_queued_at
+         FROM public.releases`,
+        [mirrorCutoff, dayAgo],
+      ),
+      queryAll<{
+        repo: string;
+        tag: string;
+        revision: number;
+        status: string;
+        error: string | null;
+        updated_at: Date | string;
+      }>(
+        pool,
+        `SELECT repo, tag, revision, status, error, updated_at
+           FROM public.releases
+          WHERE status IN ('pending', 'mirroring', 'checking')
+          ORDER BY (updated_at <= $1) DESC, (status IN ('mirroring', 'checking')) DESC, updated_at ASC
+          LIMIT $2`,
+        [mirrorCutoff, ACTIVE_LIMIT],
+      ),
+      queryOne<{
+        queued: string | number;
+        quarantined: string | number;
+        stuck: string | number;
+        failed_24h: string | number;
+        completed_24h: string | number;
+        oldest_queued_at: Date | string | null;
+      }>(
+        pool,
+        `SELECT
+           count(*) FILTER (WHERE status = 'scanning') AS queued,
+           count(*) FILTER (WHERE status = 'quarantined') AS quarantined,
+           count(*) FILTER (WHERE status = 'scanning' AND updated_at <= $1) AS stuck,
+           count(*) FILTER (WHERE scan = 'infected' AND updated_at >= $2) AS failed_24h,
+           count(*) FILTER (WHERE scan = 'clean' AND updated_at >= $2) AS completed_24h,
+           min(updated_at) FILTER (WHERE status = 'scanning') AS oldest_queued_at
+         FROM public.releases`,
+        [scanCutoff, dayAgo],
+      ),
+      queryAll<{
+        repo: string;
+        tag: string;
+        revision: number;
+        status: string;
+        error: string | null;
+        updated_at: Date | string;
+      }>(
+        pool,
+        `SELECT repo, tag, revision, status, error, updated_at
+           FROM public.releases
+          WHERE status IN ('scanning', 'quarantined')
+          ORDER BY (status = 'quarantined') DESC, (updated_at <= $1) DESC, updated_at ASC
+          LIMIT $2`,
+        [scanCutoff, ACTIVE_LIMIT],
+      ),
+      queryAll<{
+        track: "firefly" | "deep_ai" | "device_perf";
+        queued: string | number;
+        running: string | number;
+        retry: string | number;
+        queued_overdue: string | number;
+        stuck: string | number;
+        failed_24h: string | number;
+        completed_24h: string | number;
+        oldest_queued_at: Date | string | null;
+      }>(
+        pool,
+        `SELECT
+           track,
+           count(*) FILTER (WHERE status = 'queued') AS queued,
+           count(*) FILTER (WHERE status = 'running') AS running,
+           count(*) FILTER (WHERE status = 'retry') AS retry,
+           count(*) FILTER (WHERE status = 'queued' AND available_at <= $1) AS queued_overdue,
+           count(*) FILTER (WHERE status = 'running' AND COALESCE(lease_expires_at, updated_at + interval '20 minutes') < now()) AS stuck,
+           count(*) FILTER (WHERE status = 'failed' AND updated_at >= $2) AS failed_24h,
+           count(*) FILTER (WHERE status = 'complete' AND updated_at >= $2) AS completed_24h,
+           min(created_at) FILTER (WHERE status IN ('queued', 'retry')) AS oldest_queued_at
+         FROM public.gizlet_review_jobs
+         GROUP BY track`,
+        [reviewOverdueCutoff, dayAgo],
+      ),
+      queryAll<{
+        id: string;
+        track: "firefly" | "deep_ai" | "device_perf";
+        repo: string;
+        tag: string;
+        file: string;
+        status: string;
+        stage: string | null;
+        attempts: number;
+        worker_id: string | null;
+        error: string | null;
+        updated_at: Date | string;
+        available_at: Date | string | null;
+        lease_expires_at: Date | string | null;
+      }>(
+        pool,
+        `SELECT id, track, repo, tag, file, status, stage, attempts, worker_id, error, updated_at, available_at, lease_expires_at
+           FROM (
+             SELECT j.*,
+                    row_number() OVER (
+                      PARTITION BY j.track
+                      ORDER BY
+                        (j.status = 'running' AND COALESCE(j.lease_expires_at, j.updated_at + interval '20 minutes') < now()) DESC,
+                        (j.status = 'running') DESC,
+                        (j.status = 'retry') DESC,
+                        j.available_at ASC,
+                        j.seq ASC
+                    ) AS rn
+               FROM public.gizlet_review_jobs j
+              WHERE j.status IN ('queued', 'running', 'retry')
+           ) ranked
+          WHERE rn <= $1
+          ORDER BY track ASC, rn ASC`,
+        [ACTIVE_LIMIT],
+      ),
+    ]);
+
+    const reviewByTrack = new Map(reviewCounts.map((r) => [r.track, r]));
+    const activeByTrack = new Map<string, QueueTaskItem[]>();
+    for (const row of reviewActive) {
+      const leaseMs = row.lease_expires_at ? toMs(row.lease_expires_at) : toMs(row.updated_at) + REVIEW_LEASE_MS;
+      const isStuck = row.status === "running" && leaseMs < now;
+      const list = activeByTrack.get(row.track) ?? [];
+      list.push({
+        id: row.id,
+        repo: row.repo,
+        tag: row.tag,
+        file: row.file,
+        status: row.status,
+        stage: row.stage,
+        attempts: Number(row.attempts ?? 0),
+        worker_id: row.worker_id,
+        error: row.error,
+        updated_at: new Date(row.updated_at).toISOString(),
+        available_at: isoOrNull(row.available_at),
+        lease_expires_at: isoOrNull(row.lease_expires_at),
+        stuck: isStuck,
+      });
+      activeByTrack.set(row.track, list);
+    }
+
+    const buildReviewQueue = (
+      id: "firefly" | "deep_ai" | "device_perf",
+      mode: "push" | "pull",
+      queueName: string,
+    ): QueueStatus => {
+      const counts = reviewByTrack.get(id);
+      const queued = Number(counts?.queued ?? 0);
+      const running = Number(counts?.running ?? 0);
+      const retry = Number(counts?.retry ?? 0);
+      const stuck = Number(counts?.stuck ?? 0);
+      const overdue = Number(counts?.queued_overdue ?? 0);
+      return {
+        id,
+        mode,
+        queue_name: queueName,
+        queued,
+        running,
+        retry,
+        backlog: overdue + retry + stuck,
+        stuck,
+        failed_24h: Number(counts?.failed_24h ?? 0),
+        completed_24h: Number(counts?.completed_24h ?? 0),
+        oldest_queued_at: isoOrNull(counts?.oldest_queued_at),
+        active_jobs: activeByTrack.get(id) ?? [],
+      };
+    };
+
+    const scanQueued = Number(scanCounts?.queued ?? 0);
+    const scanQuarantined = Number(scanCounts?.quarantined ?? 0);
+    const scanStuck = Number(scanCounts?.stuck ?? 0);
+
+    const queues: QueueStatus[] = [
+      {
+        id: "mirror",
+        mode: "push",
+        queue_name: "gizlet-mirror",
+        queued: Number(mirrorCounts?.queued ?? 0),
+        running: Number(mirrorCounts?.running ?? 0),
+        retry: 0,
+        backlog: Number(mirrorCounts?.backlog ?? 0),
+        stuck: Number(mirrorCounts?.stuck ?? 0),
+        failed_24h: Number(mirrorCounts?.failed_24h ?? 0),
+        completed_24h: Number(mirrorCounts?.completed_24h ?? 0),
+        oldest_queued_at: isoOrNull(mirrorCounts?.oldest_queued_at),
+        active_jobs: mirrorActive.map((r) => ({
+          id: `${r.repo}@${r.tag}#r${r.revision}`,
+          repo: r.repo,
+          tag: r.tag,
+          file: null,
+          status: r.status,
+          stage: r.status,
+          attempts: 1,
+          worker_id: "cf-queue:gizlet-mirror",
+          error: r.error,
+          updated_at: new Date(r.updated_at).toISOString(),
+          available_at: null,
+          lease_expires_at: null,
+          stuck: now - toMs(r.updated_at) >= MIRROR_STUCK_MS,
+        })),
+      },
+      {
+        id: "scan",
+        mode: "push",
+        queue_name: "gizlet-scan",
+        queued: scanQueued,
+        running: 0,
+        retry: 0,
+        backlog: scanQuarantined + scanStuck,
+        stuck: scanStuck,
+        failed_24h: Number(scanCounts?.failed_24h ?? 0),
+        completed_24h: Number(scanCounts?.completed_24h ?? 0),
+        oldest_queued_at: isoOrNull(scanCounts?.oldest_queued_at),
+        active_jobs: scanActive.map((r) => ({
+          id: `${r.repo}@${r.tag}#r${r.revision}`,
+          repo: r.repo,
+          tag: r.tag,
+          file: null,
+          status: r.status,
+          stage: r.status,
+          attempts: 1,
+          worker_id: r.status === "scanning" ? "cf-queue:gizlet-scan" : null,
+          error: r.error,
+          updated_at: new Date(r.updated_at).toISOString(),
+          available_at: null,
+          lease_expires_at: null,
+          stuck: r.status === "scanning" && now - toMs(r.updated_at) >= SCAN_STUCK_MS,
+        })),
+      },
+      buildReviewQueue("firefly", "push", "gizlet-quality"),
+      buildReviewQueue("deep_ai", "pull", "pull:deep_ai"),
+      buildReviewQueue("device_perf", "pull", "pull:device_perf"),
+    ];
+
+    return c.json(
+      {
+        generated_at: new Date(now).toISOString(),
+        queues,
+      },
+      200,
+      { "cache-control": "no-store" },
+    );
+  }),
+);
 
 opsRoutes.get("/api/v1/ops/health", (c) =>
   withStaff(c, { role: "admin" }, async (_actor, pool) => {
