@@ -33,3 +33,24 @@ jsonpath "$.queues[4].mode" == "pull"
 jsonpath "$.queues[0].queued" isInteger
 jsonpath "$.queues[2].backlog" isInteger
 jsonpath "$.queues[2].active_jobs" isCollection
+
+# Marking a ready release clean counts toward scan completed_24h using scan_report.scanned_at.
+POST {{base}}/api/v1/dev/user
+Content-Type: application/json
+{"id":"usr_queues_admin","name":"Queues Admin","email":"queues-admin@gizlet.test","roles":["admin"]}
+HTTP 201
+[Captures]
+admin_cookie: jsonpath "$.cookie"
+
+POST {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/releases/v1.4.2/scan
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"result":"clean","revision":1,"engine":"ClamAV"}
+HTTP 200
+
+GET {{base}}/api/v1/ops/queues
+Cookie: {{curator_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.queues[1].completed_24h" >= 1

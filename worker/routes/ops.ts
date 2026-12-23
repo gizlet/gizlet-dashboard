@@ -113,14 +113,26 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
         oldest_queued_at: Date | string | null;
       }>(
         pool,
-        `SELECT
+        `WITH scan_rows AS (
+           SELECT status, scan, updated_at,
+                  COALESCE(
+                    CASE
+                      WHEN scan_report ? 'scanned_at'
+                       AND scan_report->>'scanned_at' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+                      THEN (scan_report->>'scanned_at')::timestamptz
+                    END,
+                    updated_at
+                  ) AS scanned_at
+             FROM public.releases
+         )
+         SELECT
            count(*) FILTER (WHERE status = 'scanning') AS queued,
            count(*) FILTER (WHERE status = 'quarantined') AS quarantined,
            count(*) FILTER (WHERE status = 'scanning' AND updated_at <= $1) AS stuck,
-           count(*) FILTER (WHERE scan = 'infected' AND updated_at >= $2) AS failed_24h,
-           count(*) FILTER (WHERE scan = 'clean' AND updated_at >= $2) AS completed_24h,
+           count(*) FILTER (WHERE scan = 'infected' AND scanned_at >= $2) AS failed_24h,
+           count(*) FILTER (WHERE scan = 'clean' AND scanned_at >= $2) AS completed_24h,
            min(updated_at) FILTER (WHERE status = 'scanning') AS oldest_queued_at
-         FROM public.releases`,
+         FROM scan_rows`,
         [scanCutoff, dayAgo],
       ),
       queryAll<{
@@ -128,11 +140,12 @@ opsRoutes.get("/api/v1/ops/queues", (c) =>
         tag: string;
         revision: number;
         status: string;
+        scan: string | null;
         error: string | null;
         updated_at: Date | string;
       }>(
         pool,
-        `SELECT repo, tag, revision, status, error, updated_at
+        `SELECT repo, tag, revision, status, scan, error, updated_at
            FROM public.releases
           WHERE status IN ('scanning', 'quarantined')
           ORDER BY (status = 'quarantined') DESC, (updated_at <= $1) DESC, updated_at ASC

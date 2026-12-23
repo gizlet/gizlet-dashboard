@@ -82,6 +82,7 @@ export function QueuesPage({ session: _session }: { session: SessionInfo }) {
     },
   });
 
+  const hasData = Boolean(query.data);
   const queues = query.data?.queues ?? [];
   const totals = React.useMemo(
     () =>
@@ -126,6 +127,25 @@ export function QueuesPage({ session: _session }: { session: SessionInfo }) {
         </div>
       </div>
 
+      {query.isError && (
+        <Card className="border-destructive/50 bg-destructive/5">
+          <CardContent className="flex flex-wrap items-center justify-between gap-3 py-3 text-xs">
+            <div className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                {hasData ? t("queues.errorStale") : t("queues.errorInitial")}
+                {query.error instanceof Error && query.error.message ? ` (${query.error.message})` : ""}
+              </span>
+            </div>
+            <Button variant="outline" size="sm" onClick={() => void query.refetch()} disabled={query.isFetching}>
+              <RefreshCw className="h-3.5 w-3.5" /> {t("queues.refresh")}
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      {!hasData && query.isError ? null : (
+        <>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         <SummaryStat label={t("queues.metric.queued")} value={totals.queued} />
         <SummaryStat label={t("queues.metric.running")} value={totals.running} />
@@ -267,6 +287,8 @@ export function QueuesPage({ session: _session }: { session: SessionInfo }) {
           </Table>
         </CardContent>
       </Card>
+        </>
+      )}
     </div>
   );
 }
