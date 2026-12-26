@@ -264,6 +264,9 @@ export async function requeueRelease(
 ): Promise<ReleaseRow | null> {
   const nowDate = new Date();
   const updated = await withTransaction(env, async (client) => {
+    // Canonical lock order matching scan/rescan/completeScan: release:ptr:<repo> -> gizlets -> releases.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`release:ptr:${repo}`]);
+    await client.query("SELECT 1 FROM gizlets WHERE repo = $1 FOR NO KEY UPDATE", [repo]);
     const rel = await queryOne<ReleaseRow>(
       client,
       `UPDATE releases

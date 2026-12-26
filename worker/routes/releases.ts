@@ -259,6 +259,9 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/rescan`, (c) =>
     if (!r || !tag) return apiError(c, 404, "not_found", "invalid release reference");
 
     const txResult = await withTransaction(pool, async (tx) => {
+      // Canonical lock order matching scan/requeue/completeScan: release:ptr:<repo> -> gizlets -> releases.
+      await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`release:ptr:${r.key}`]);
+      await tx.query("SELECT 1 FROM gizlets WHERE repo = $1 FOR NO KEY UPDATE", [r.key]);
       const rel = await queryOne<Pick<ReleaseRow, "status" | "revision">>(
         tx,
         "SELECT status, revision FROM releases WHERE repo = $1 AND tag = $2 FOR UPDATE",

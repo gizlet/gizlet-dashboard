@@ -778,6 +778,31 @@ it("marking a quarantined GitHub stable release clean promotes stable_tag and la
     assert.deepEqual(stableJson.marks, ["scanned"]);
     g = (await pg.pool.query("SELECT stable_tag, previous_stable_tag, latest_tag, version FROM gizlets WHERE repo = $1", ["github.com/gizlet/runtime-pm"])).rows[0];
     assert.deepEqual(g, { stable_tag: "v0.2.3", previous_stable_tag: "v0.2.2", latest_tag: "v0.2.3", version: "0.2.3" });
+
+    // Concurrent scan-clean, rescan, and requeue on the same repo serialize cleanly under release:ptr:<repo>.
+    const rescanReq = app.fetch(
+      new Request("https://dashboard.gizlet.io/api/v1/gizlets/github.com/gizlet/runtime-pm/releases/v0.2.3/rescan", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      env,
+      { waitUntil() {}, passThroughOnException() {}, props: {} },
+    );
+    const requeueEnv = Object.assign(env, { MIRROR: { async send() {} } }) as unknown as Env;
+    const requeueReq = app.fetch(
+      new Request("https://dashboard.gizlet.io/api/v1/gizlets/github.com/gizlet/runtime-pm/releases/v0.2.3/requeue", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      requeueEnv,
+      { waitUntil() {}, passThroughOnException() {}, props: {} },
+    );
+    const [r1, r2, r3] = await Promise.all([markClean("v0.2.3"), rescanReq, requeueReq]);
+    assert.ok([200, 409].includes(r1.status));
+    assert.ok([202, 409].includes(r2.status));
+    assert.equal(r3.status, 200);
   } finally {
     await pg.close();
   }
