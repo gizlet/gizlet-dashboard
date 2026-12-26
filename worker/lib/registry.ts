@@ -1,7 +1,7 @@
 import type { Env } from "../env.ts";
 import { clearTakedown } from "./dmca.ts";
 import { listingState, localAuthorCheck, noteListing, type Actor } from "./fame.ts";
-import { asJson, markExploreFacetsDirty, pgWrite, queryAll, queryExec, queryOne, withTransaction, type PgEnv } from "./pg.ts";
+import { asJson, markExploreFacetsDirty, pgWrite, queryAll, queryExec, queryOne, toMs, withTransaction, type PgEnv, type PgExecutor } from "./pg.ts";
 import { assetsPrefix, deletePrefix, packagesPrefix, pruneRevisions, TAINTED_LINEAGE_CTE } from "./r2.ts";
 import { rescore } from "./score.ts";
 
@@ -44,6 +44,7 @@ export interface GizletRow {
   background: string[] | string;
   permissions?: string[] | string;
   private: boolean;
+  app_package_limit_bytes?: string | number | null;
   marks: string[] | string;
   rating_count: number;
   rating_sum: number;
@@ -76,6 +77,7 @@ export interface ReleaseRow {
   scan: "clean" | "review" | "infected" | null;
   scan_report: Record<string, unknown> | string | null;
   repository_id: number | null;
+  stable_checked_revision?: number | null;
 }
 
 export interface PackageRow {
@@ -408,4 +410,129 @@ export async function reportInfected(
 
   await markExploreFacetsDirty(env).catch(() => {});
   return { matched: true, affected, quarantinedCount: affected.length };
+}
+
+/** Compare versions by SemVer precedence (matching gizlet/src/schema.ts). */
+export function compareVersions(a: string, b: string): number {
+  const split = (v: string) => {
+    const s = v.replace(/^v/, "").split("+", 1)[0]!;
+    const dash = s.indexOf("-");
+    const core = dash < 0 ? s : s.slice(0, dash);
+    return {
+      core: core.split(".").map((x) => Number.parseInt(x, 10) || 0),
+      pre: dash < 0 ? null : s.slice(dash + 1).split("."),
+    };
+  };
+  const x = split(a);
+  const y = split(b);
+  for (let i = 0; i < Math.max(x.core.length, y.core.length); i++) {
+    const d = (x.core[i] ?? 0) - (y.core[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  if (!x.pre || !y.pre) return x.pre === y.pre ? 0 : x.pre ? -1 : 1;
+  const numeric = /^\d+$/;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
+    const p = x.pre[i];
+    const q = y.pre[i];
+    if (p === undefined || q === undefined) return p === undefined ? -1 : 1;
+    if (p === q) continue;
+    const pn = numeric.test(p);
+    const qn = numeric.test(q);
+    if (pn && qn) return Math.sign(Number(p) - Number(q)) || (p < q ? -1 : 1);
+    if (pn !== qn) return pn ? -1 : 1;
+    return p < q ? -1 : 1;
+  }
+  return 0;
+}
+
+export function channelOf(version: string): "stable" | "dev" {
+  return version.replace(/^v/, "").split("+", 1)[0]!.includes("-") ? "dev" : "stable";
+}
+
+/**
+ * Advance `gizlets.stable_tag` (for newer GitHub stable releases) and recompute `gizlets.latest_tag` /
+ * `version` after a quarantined or scanning release transitions to `ready` via staff override.
+ * Caller must already hold `infected:global` (shared), `release:ptr:<repo>`, `gizlets FOR UPDATE`,
+ * and `releases FOR UPDATE` in the same transaction.
+ */
+export async function promoteReadyRelease(
+  tx: PgExecutor,
+  repo: string,
+  tag: string,
+  revision: number,
+): Promise<void> {
+  const [g, rel] = await Promise.all([
+    queryOne<{
+      stable_tag: string | null;
+      previous_stable_tag: string | null;
+      latest_tag: string | null;
+      visibility: string;
+    }>(tx, "SELECT stable_tag, previous_stable_tag, latest_tag, visibility FROM gizlets WHERE repo = $1", [repo]),
+    queryOne<{
+      tag: string;
+      version: string;
+      status: string;
+      source: string | null;
+      mirrored: boolean;
+      published_at: Date | string;
+      stable_checked_revision: number | null;
+    }>(
+      tx,
+      "SELECT tag, version, status, source, mirrored, published_at, stable_checked_revision FROM releases WHERE repo = $1 AND tag = $2 AND revision = $3",
+      [repo, tag, revision],
+    ),
+  ]);
+  if (!g || !rel || rel.status !== "ready" || isBlocked(g.visibility)) return;
+
+  let nextStable = g.stable_tag;
+  let nextPrev = g.previous_stable_tag;
+
+  if (rel.stable_checked_revision !== revision) {
+    if ((rel.source ?? "github") === "github" && channelOf(rel.version) === "stable" && Boolean(rel.mirrored)) {
+      let shouldAdvance = true;
+      let curStableReady = false;
+      if (g.stable_tag === tag) {
+        shouldAdvance = false;
+      } else if (g.stable_tag) {
+        const cur = await queryOne<{ version: string; status: string }>(
+          tx,
+          "SELECT version, status FROM releases WHERE repo = $1 AND tag = $2",
+          [repo, g.stable_tag],
+        );
+        curStableReady = Boolean(cur && cur.status === "ready");
+        if (curStableReady && compareVersions(rel.version, cur!.version) <= 0) {
+          shouldAdvance = false;
+        }
+      }
+      if (shouldAdvance) {
+        nextPrev = g.stable_tag && curStableReady && g.stable_tag !== tag ? g.stable_tag : nextPrev;
+        nextStable = tag;
+      }
+    }
+    await tx.query(
+      "UPDATE releases SET stable_checked_revision = $1 WHERE repo = $2 AND tag = $3 AND revision = $1",
+      [revision, repo, tag],
+    );
+  }
+
+  const ready = await queryAll<{ tag: string; version: string; published_at: Date | string }>(
+    tx,
+    "SELECT tag, version, published_at FROM releases WHERE repo = $1 AND status = 'ready'",
+    [repo],
+  );
+  ready.sort((a, b) => compareVersions(b.version, a.version) || toMs(b.published_at) - toMs(a.published_at));
+  const stableReady = nextStable ? ready.find((r) => r.tag === nextStable) : undefined;
+  const shown = stableReady ?? ready[0] ?? null;
+  if (!shown) return;
+
+  await tx.query(
+    `UPDATE gizlets
+        SET stable_tag = $1,
+            previous_stable_tag = $2,
+            latest_tag = $3,
+            version = $4,
+            updated_at = CASE WHEN latest_tag IS NOT DISTINCT FROM $3 THEN updated_at ELSE $5 END
+      WHERE repo = $6`,
+    [nextStable, nextPrev, shown.tag, shown.version, shown.published_at, repo],
+  );
 }

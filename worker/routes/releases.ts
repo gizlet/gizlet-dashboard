@@ -2,9 +2,9 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { fromMs, queryAll, queryExec, queryOne, sqlBinder, toMs, withTransaction } from "../lib/pg.ts";
+import { fromMs, markExploreFacetsDirty, queryAll, queryExec, queryOne, sqlBinder, toMs, withTransaction } from "../lib/pg.ts";
 import { hostedRef, repoRef } from "../lib/repo.ts";
-import { parseJson, reportInfected, requeueRelease, type PackageRow, type ReleaseRow } from "../lib/registry.ts";
+import { parseJson, promoteReadyRelease, reportInfected, requeueRelease, type PackageRow, type ReleaseRow } from "../lib/registry.ts";
 import { rescore } from "../lib/score.ts";
 
 export const releaseRoutes = new Hono<{ Bindings: Env }>();
@@ -159,15 +159,21 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
 
     let quarantinedCount = 0;
     if (result === "clean") {
-      const updated = await withTransaction(pool, async (tx) => {
+      const cleanOutcome = await withTransaction(pool, async (tx) => {
+        // Canonical lock order matching gizlet/src/scan-jobs.ts:
+        // infected:global (shared) -> release:ptr:<repo> -> gizlets -> releases -> scan_jobs.
+        await tx.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('infected:global', 0))");
+        await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`release:ptr:${r.key}`]);
+        await tx.query("SELECT 1 FROM gizlets WHERE repo = $1 FOR UPDATE", [r.key]);
         const locked = await queryOne<Pick<ReleaseRow, "status" | "revision">>(
           tx,
           "SELECT status, revision FROM releases WHERE repo = $1 AND tag = $2 FOR UPDATE",
           [r.key, tag],
         );
         if (!locked || locked.revision !== rel.revision || !["ready", "quarantined", "scanning"].includes(locked.status)) {
-          return false;
+          return { updated: false, becameReady: false };
         }
+        const becameReady = locked.status === "quarantined" || locked.status === "scanning";
         await tx.query(
           `UPDATE releases
               SET scan = 'clean', scan_report = $1::jsonb,
@@ -184,12 +190,18 @@ releaseRoutes.post(`/api/v1/gizlets/${KEY}/releases/:tag/scan`, (c) =>
             WHERE repo = $1 AND tag = $2 AND revision = $3 AND status IN ('queued', 'running', 'retry', 'quarantined')`,
           [r.key, tag, rel.revision],
         );
-        return true;
+        if (becameReady) {
+          await promoteReadyRelease(tx, r.key, tag, rel.revision);
+        }
+        return { updated: true, becameReady };
       });
-      if (!updated) {
+      if (!cleanOutcome.updated) {
         return apiError(c, 409, "revision_changed", "release changed while recording scan");
       }
       await rescore(c.env, r.key);
+      if (cleanOutcome.becameReady) {
+        await markExploreFacetsDirty(c.env).catch(() => {});
+      }
     } else {
       const errText = `malware scan failed${engine ? ` (${engine})` : ""}${note ? `: ${note}` : ""}`;
       const outcome = await reportInfected(

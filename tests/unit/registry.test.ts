@@ -680,3 +680,105 @@ it("quality retry returns 409 for a replaced job and keeps dry runs independent"
     assert.deepEqual(sent, ['trial']);
   } finally { await pg.close(); }
 });
+
+it("per-gizlet app package limit enforces admin RBAC, rejects runtimes, and writes audit logs", async () => {
+  const pg = await makePgTestDb();
+  try {
+    const now = new Date();
+    await pg.pool.query(
+      `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, created_at, updated_at, checked_at)
+       VALUES
+        ('github.com/gizlet/supertux', 'gizlet', 'supertux', 'io.gizlet.supertux', 'SuperTux', 'app', $1, $1, $1),
+        ('github.com/gizlet/runtime-pm', 'gizlet', 'runtime-pm', 'io.gizlet.runtime-pm', 'PM Runtime', 'runtime', $1, $1, $1)`,
+      [now],
+    );
+    const adminToken = crypto.randomUUID();
+    const env = Object.assign(pg.env, { DASHBOARD_ORIGIN: "https://dashboard.gizlet.io", ADMIN_TOKEN: adminToken }) as unknown as Env;
+    const put = (repo: string, body: unknown) =>
+      app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/gizlets/${repo}/app-package-limit`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        env,
+        { waitUntil() {}, passThroughOnException() {}, props: {} },
+      );
+
+    assert.equal((await put("github.com/gizlet/supertux", { limit_mib: 0 })).status, 400);
+    assert.equal((await put("github.com/gizlet/runtime-pm", { limit_mib: 512 })).status, 400);
+
+    const setRes = await put("github.com/gizlet/supertux", { limit_mib: 512 });
+    assert.equal(setRes.status, 200);
+    assert.deepEqual(await setRes.json(), { repo: "github.com/gizlet/supertux", app_package_limit_mib: 512 });
+    assert.equal(
+      Number((await pg.pool.query("SELECT app_package_limit_bytes FROM gizlets WHERE repo = $1", ["github.com/gizlet/supertux"])).rows[0].app_package_limit_bytes),
+      512 * 1024 * 1024,
+    );
+
+    const clearRes = await put("github.com/gizlet/supertux", { limit_mib: null });
+    assert.equal(clearRes.status, 200);
+    assert.deepEqual(await clearRes.json(), { repo: "github.com/gizlet/supertux", app_package_limit_mib: null });
+    assert.equal(
+      (await pg.pool.query("SELECT app_package_limit_bytes FROM gizlets WHERE repo = $1", ["github.com/gizlet/supertux"])).rows[0].app_package_limit_bytes,
+      null,
+    );
+
+    const audits = await pg.pool.query(
+      "SELECT action, target_id FROM dashboard.audit_logs WHERE action = 'gizlet.app_package_limit' ORDER BY id ASC",
+    );
+    assert.equal(audits.rows.length, 2);
+  } finally {
+    await pg.close();
+  }
+});
+
+it("marking a quarantined GitHub stable release clean promotes stable_tag and latest_tag without promoting dev tags", async () => {
+  const pg = await makePgTestDb();
+  try {
+    const oldDate = new Date(Date.now() - 86_400_000);
+    const newDate = new Date();
+    await pg.pool.query(
+      `INSERT INTO gizlets (repo, owner, name_repo, app_id, name, kind, latest_tag, stable_tag, version, visibility, created_at, updated_at, checked_at)
+       VALUES ('github.com/gizlet/runtime-pm', 'gizlet', 'runtime-pm', 'io.gizlet.runtime-pm', 'PM Runtime', 'runtime', 'v0.2.2', 'v0.2.2', '0.2.2', 'listed', $1, $1, $1)`,
+      [oldDate],
+    );
+    await pg.pool.query(
+      `INSERT INTO releases (repo, tag, version, status, source, revision, error, spec_json, mirrored, published_at, updated_at, scan)
+       VALUES
+        ('github.com/gizlet/runtime-pm', 'v0.2.2', '0.2.2', 'ready', 'github', 1, NULL, '{}'::jsonb, true, $1, $1, 'clean'),
+        ('github.com/gizlet/runtime-pm', 'v0.2.3-dev.50', '0.2.3-dev.50', 'quarantined', 'github', 1, 'awaiting security review', '{}'::jsonb, true, $2, $2, 'review'),
+        ('github.com/gizlet/runtime-pm', 'v0.2.3', '0.2.3', 'quarantined', 'github', 1, 'awaiting security review', '{}'::jsonb, true, $2, $2, 'review')`,
+      [oldDate, newDate],
+    );
+    const adminToken = crypto.randomUUID();
+    const env = Object.assign(pg.env, { DASHBOARD_ORIGIN: "https://dashboard.gizlet.io", ADMIN_TOKEN: adminToken }) as unknown as Env;
+    const markClean = (tag: string) =>
+      app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/gizlets/github.com/gizlet/runtime-pm/releases/${tag}/scan`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${adminToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ result: "clean", revision: 1, engine: "manual", note: "bash false positive" }),
+        }),
+        env,
+        { waitUntil() {}, passThroughOnException() {}, props: {} },
+      );
+
+    // Approving a prerelease dev tag marks it ready without moving stable_tag or latest_tag off ready stable v0.2.2.
+    const devRes = await markClean("v0.2.3-dev.50");
+    assert.equal(devRes.status, 200);
+    let g = (await pg.pool.query("SELECT stable_tag, previous_stable_tag, latest_tag, version FROM gizlets WHERE repo = $1", ["github.com/gizlet/runtime-pm"])).rows[0];
+    assert.deepEqual(g, { stable_tag: "v0.2.2", previous_stable_tag: null, latest_tag: "v0.2.2", version: "0.2.2" });
+
+    // Approving the newer stable release promotes stable_tag, previous_stable_tag, latest_tag, version, and scanned mark.
+    const stableRes = await markClean("v0.2.3");
+    assert.equal(stableRes.status, 200);
+    const stableJson = (await stableRes.json()) as { status: string; marks: string[] };
+    assert.equal(stableJson.status, "ready");
+    assert.deepEqual(stableJson.marks, ["scanned"]);
+    g = (await pg.pool.query("SELECT stable_tag, previous_stable_tag, latest_tag, version FROM gizlets WHERE repo = $1", ["github.com/gizlet/runtime-pm"])).rows[0];
+    assert.deepEqual(g, { stable_tag: "v0.2.3", previous_stable_tag: "v0.2.2", latest_tag: "v0.2.3", version: "0.2.3" });
+  } finally {
+    await pg.close();
+  }
+});

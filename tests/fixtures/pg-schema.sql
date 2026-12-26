@@ -258,6 +258,7 @@ CREATE TABLE gizlets (
   background text[] NOT NULL DEFAULT '{}'::text[],
   permissions text[] NOT NULL DEFAULT '{}'::text[],
   private boolean NOT NULL DEFAULT false,
+  app_package_limit_bytes bigint CHECK (app_package_limit_bytes IS NULL OR (app_package_limit_bytes > 0 AND app_package_limit_bytes <= 68719476736)),
   marks text[] NOT NULL DEFAULT '{}'::text[],
   rating_count integer NOT NULL DEFAULT 0,
   rating_sum integer NOT NULL DEFAULT 0,
