@@ -684,6 +684,38 @@ HTTP 200
 [Asserts]
 jsonpath "$.users[0].app_package_limit_mib" == 1024
 
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/app-package-limit
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"limit_mib":512}
+HTTP 200
+[Asserts]
+jsonpath "$.repo" == "github.com/gizlet/overeaten"
+jsonpath "$.app_package_limit_mib" == 512
+
+GET {{base}}/api/v1/gizlets/github.com/gizlet/overeaten
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+jsonpath "$.gizlet.app_package_limit_mib" == 512
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/overeaten/app-package-limit
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"limit_mib":null}
+HTTP 200
+[Asserts]
+jsonpath "$.app_package_limit_mib" == null
+
+PUT {{base}}/api/v1/gizlets/github.com/gizlet/runtime-godot4/app-package-limit
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"limit_mib":512}
+HTTP 400
+
 GET {{base}}/api/v1/fame/seasons
 Cookie: {{admin_cookie}}
 HTTP 200

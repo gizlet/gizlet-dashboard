@@ -46,6 +46,8 @@ import {
 export const gizletRoutes = new Hono<{ Bindings: Env }>();
 
 const KEY = ":host{github\\.com|gizlet\\.io}/:owner/:repo";
+const MAX_APP_PACKAGE_LIMIT_MIB = 65_536;
+const MIB = 1024 * 1024;
 
 function parseKey(host: string, owner: string, repo: string) {
   return host === "gizlet.io" ? hostedRef(owner, repo) : repoRef(owner, repo);
@@ -93,6 +95,8 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: unknown }) 
     icon_url: !isBlocked(g.visibility) && g.icon && g.latest_tag ? dlUrl(env, g.repo, g.latest_tag, g.icon) : null,
     cover_url: !isBlocked(g.visibility) && g.cover && g.latest_tag ? dlUrl(env, g.repo, g.latest_tag, g.cover) : null,
     private: Boolean(g.private),
+    app_package_limit_mib:
+      g.app_package_limit_bytes == null ? null : Math.round(Number(g.app_package_limit_bytes) / MIB),
     visibility: g.visibility,
     locked: Boolean(g.visibility_locked),
     reason: g.visibility_reason,
@@ -312,6 +316,57 @@ gizletRoutes.get(`/api/v1/gizlets/${KEY}`, (c) =>
       200,
       { "cache-control": "no-store" },
     );
+  }),
+);
+
+gizletRoutes.put(`/api/v1/gizlets/${KEY}/app-package-limit`, (c) =>
+  withStaff(c, { role: "admin" }, async (actor, pool) => {
+    const r = parseKey(c.req.param("host"), c.req.param("owner"), c.req.param("repo"));
+    if (!r) return apiError(c, 404, "not_found", "invalid repository key");
+
+    const body = (await c.req.json().catch(() => null)) as { limit_mib?: unknown } | null;
+    if (!body || typeof body !== "object" || !("limit_mib" in body)) {
+      return apiError(c, 400, "bad_request", "limit_mib must be an integer between 1 and 65536, or null");
+    }
+    const raw = body.limit_mib;
+    let limitMib: number | null;
+    if (raw === null) {
+      limitMib = null;
+    } else if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= MAX_APP_PACKAGE_LIMIT_MIB) {
+      limitMib = raw;
+    } else {
+      return apiError(
+        c,
+        400,
+        "bad_request",
+        `limit_mib must be an integer between 1 and ${MAX_APP_PACKAGE_LIMIT_MIB}, or null`,
+      );
+    }
+
+    const existing = await queryOne<Pick<GizletRow, "repo" | "kind" | "app_package_limit_bytes">>(
+      pool,
+      "SELECT repo, kind, app_package_limit_bytes FROM gizlets WHERE repo = $1",
+      [r.key],
+    );
+    if (!existing) return apiError(c, 404, "not_found", "gizlet is not indexed");
+    if (existing.kind !== "app") {
+      return apiError(c, 400, "bad_request", "only app gizlets have an app package limit");
+    }
+
+    const prevMib =
+      existing.app_package_limit_bytes == null ? null : Math.round(Number(existing.app_package_limit_bytes) / MIB);
+    const limitBytes = limitMib === null ? null : limitMib * MIB;
+    await pool.query("UPDATE gizlets SET app_package_limit_bytes = $1 WHERE repo = $2", [limitBytes, r.key]);
+
+    await writeAudit(c.env, c.req.raw, actor, {
+      action: "gizlet.app_package_limit",
+      targetType: "gizlet",
+      targetId: r.key,
+      before: { app_package_limit_mib: prevMib },
+      after: { app_package_limit_mib: limitMib },
+    });
+
+    return c.json({ repo: r.key, app_package_limit_mib: limitMib }, 200, { "cache-control": "no-store" });
   }),
 );
 

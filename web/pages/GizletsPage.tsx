@@ -58,6 +58,7 @@ interface GizletItem {
   platform: string | null;
   source: "github" | "hosted";
   version: string | null;
+  app_package_limit_mib: number | null;
   visibility: "listed" | "published" | "unpublished" | "blocked";
   locked: boolean;
   reason: string | null;
@@ -592,6 +593,7 @@ function GizletInspectorSheet({
   const [claimant, setClaimant] = React.useState("");
   const [reference, setReference] = React.useState("");
   const [noteBody, setNoteBody] = React.useState("");
+  const [packageLimitDraft, setPackageLimitDraft] = React.useState("");
   const [deleteDialog, setDeleteDialog] = React.useState(false);
   const [confirmRepo, setConfirmRepo] = React.useState("");
 
@@ -599,10 +601,29 @@ function GizletInspectorSheet({
     if (!data) return;
     setVis(data.gizlet.locked ? data.gizlet.visibility : "auto");
     setReason(data.gizlet.reason ?? "");
+    setPackageLimitDraft(data.gizlet.app_package_limit_mib == null ? "" : String(data.gizlet.app_package_limit_mib));
     setDmca(false);
     setClaimant("");
     setReference("");
   }, [data]);
+
+  const packageLimitMut = useMutation({
+    mutationFn: (limitMib: number | null) =>
+      apiFetch(`/api/v1/gizlets/${repo}/app-package-limit`, {
+        method: "PUT",
+        body: { limit_mib: limitMib },
+      }),
+    onSuccess: (_data, limitMib) => {
+      toast(
+        limitMib === null
+          ? t("gizlets.toast.packageLimitCleared", { repo })
+          : t("gizlets.toast.packageLimitUpdated", { repo, n: limitMib }),
+      );
+      void qc.invalidateQueries({ queryKey: ["gizlets"] });
+      void qc.invalidateQueries({ queryKey: ["gizlet-detail", repo] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : t("gizlets.toast.packageLimitFailed"), "error"),
+  });
 
   const visMut = useMutation({
     mutationFn: () =>
@@ -809,6 +830,55 @@ function GizletInspectorSheet({
                     </Button>
                   </div>
                 </div>
+
+                {isAdmin && g.kind === "app" && (
+                  <div className="flex flex-col gap-2 rounded-md border border-border p-3.5">
+                    <label className="text-xs font-medium">{t("gizlets.inspector.packageLimit")}</label>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t("gizlets.inspector.packageLimitDesc")}
+                    </p>
+                    <div className="flex items-center gap-2 pt-0.5">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={65536}
+                        value={packageLimitDraft}
+                        onChange={(e) => setPackageLimitDraft(e.target.value)}
+                        placeholder={t("gizlets.inspector.packageLimitPlaceholder")}
+                        className="font-mono"
+                      />
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        disabled={
+                          packageLimitMut.isPending ||
+                          (packageLimitDraft.trim() !== "" &&
+                            (!/^\d+$/.test(packageLimitDraft.trim()) ||
+                              Number.parseInt(packageLimitDraft.trim(), 10) < 1 ||
+                              Number.parseInt(packageLimitDraft.trim(), 10) > 65536))
+                        }
+                        onClick={() => {
+                          const trimmed = packageLimitDraft.trim();
+                          packageLimitMut.mutate(trimmed === "" ? null : Number.parseInt(trimmed, 10));
+                        }}
+                      >
+                        {t("common.set")}
+                      </Button>
+                      {g.app_package_limit_mib !== null && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0"
+                          disabled={packageLimitMut.isPending}
+                          onClick={() => packageLimitMut.mutate(null)}
+                        >
+                          {t("gizlets.inspector.packageLimitReset")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <h4 className="mb-2 text-xs font-semibold">
