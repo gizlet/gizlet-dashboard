@@ -392,6 +392,7 @@ interface IpDayBucket {
   handheldKeys: Set<string>;
   linkedUsers: Set<string>;
   desktopSigs: Set<string>;
+  desktopAuthed: boolean;
 }
 
 /**
@@ -482,7 +483,14 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     const bKey = `${day}|${ipPrefix}`;
     let b = ipDayBuckets.get(bKey);
     if (!b) {
-      b = { day, ipPrefix, handheldKeys: new Set(), linkedUsers: new Set(), desktopSigs: new Set() };
+      b = {
+        day,
+        ipPrefix,
+        handheldKeys: new Set(),
+        linkedUsers: new Set(),
+        desktopSigs: new Set(),
+        desktopAuthed: false,
+      };
       ipDayBuckets.set(bKey, b);
     }
     return b;
@@ -621,6 +629,7 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
 
     const bucket = getBucket(day, ipPrefix);
     bucket.desktopSigs.add(sig);
+    if (row.authed_requests > 0) bucket.desktopAuthed = true;
   }
 
   // 5. Measure empirical dynamic IP drift multiplier k from real handheld device_ids
@@ -694,7 +703,10 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
       continue;
     }
     cleanBuckets.push(bucket);
-    if (bucket.desktopSigs.size > 0) {
+    // Measure cross-platform overlap strictly within unauthenticated desktop IP-days so
+    // registered cross-platform users (already subtracted from desktopAnonHouseholdsEst)
+    // are never deducted twice.
+    if (bucket.desktopSigs.size > 0 && !bucket.desktopAuthed && bucket.linkedUsers.size === 0) {
       cleanDesktopIpDays++;
       if (bucket.handheldKeys.size > 0) overlappingDesktopIpDays++;
     }
@@ -1124,7 +1136,10 @@ async function queryPgFunnelSnapshot(
                 "clientId" AS client_id,
                 count(DISTINCT COALESCE(NULLIF("deviceId", ''), id))::int AS distinct_devices,
                 (
-                  bool_or(date_trunc('day', "updatedAt" AT TIME ZONE 'UTC') > date_trunc('day', "createdAt" AT TIME ZONE 'UTC'))
+                  bool_or(
+                    "createdAt" >= $1::timestamptz
+                    AND date_trunc('day', "updatedAt" AT TIME ZONE 'UTC') > date_trunc('day', "createdAt" AT TIME ZONE 'UTC')
+                  )
                   OR count(DISTINCT date_trunc('day', "updatedAt" AT TIME ZONE 'UTC')) >= 2
                 ) AS multi_day_retained
            FROM "session"

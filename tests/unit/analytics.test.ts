@@ -379,6 +379,51 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
     pg,
   });
   assert.equal(retainedRes.user_funnel.stages.retained_registered_users, 1);
+
+  // Two registered cross-platform users (desktop+handheld) + two standalone anonymous desktop users -> recommended = 4 (not 3)
+  const crossPg = emptyPgSnapshot();
+  crossPg.deviceToUser = new Map([
+    ["dev_u1", "u1"],
+    ["dev_u2", "u2"],
+  ]);
+  crossPg.window = {
+    activeOsUserIds: new Set(["u1", "u2"]),
+    activeOsDeviceCount: 2,
+    activeDesktopUserIds: new Set(["u1", "u2"]),
+    retainedDesktopUserIds: new Set(),
+    activeDesktopSessions: 2,
+    activeAnySessionUsers: 2,
+    newUsers: 0,
+    engagedUsers: 0,
+  };
+  const crossRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 4,
+    realIps: 4,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [
+      { day: "2026-12-16 00:00:00", device_id: "dev_u1", client_ip: "192.0.2.1", country: "US", device_model: "R36S", requests: 10, store_requests: 5, install_requests: 0, authed_requests: 10 },
+      { day: "2026-12-16 00:00:00", device_id: "dev_u2", client_ip: "192.0.2.2", country: "US", device_model: "R36S", requests: 10, store_requests: 5, install_requests: 0, authed_requests: 10 },
+    ],
+    desktopDailyRows: [
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "192.0.2.1", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "192.0.2.2", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "192.0.2.3", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 0 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "192.0.2.4", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 8, authed_requests: 0 },
+    ],
+    pg: crossPg,
+  });
+  assert.equal(crossRes.parameters.cross_platform_overlap_pct, 0);
+  assert.equal(crossRes.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 2);
+  assert.equal(crossRes.install_funnel.unique_users_estimate.recommended, 4);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {
@@ -402,6 +447,7 @@ test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", 
        VALUES
          ('s_1', now() + interval '7 days', 'tok_1', now(), now(), '113.87.1.1', 'u_real_1', 'gizlet-os', 'dev_real_00000001'),
          ('s_2', now() + interval '7 days', 'tok_2', now() - interval '3 days', now(), '113.87.1.1', 'u_real_1', 'gizlet-desktop', NULL),
+         ('s_old', now() + interval '7 days', 'tok_old', now() - interval '20 days', now(), '113.87.2.2', 'u_real_2', 'gizlet-desktop', NULL),
          ('s_3', now() + interval '7 days', 'tok_3', now(), now(), '203.0.113.88', 'u_staff_1', 'gizlet-os', 'dev_staff_0000001')`,
     );
     await pool.query(
@@ -427,10 +473,12 @@ test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", 
     assert.equal(res.user_funnel.all_time_pg.registered_users, 2);
     assert.equal(res.user_funnel.all_time_pg.staff_users, 1);
     assert.equal(res.user_funnel.all_time_pg.linked_handheld_users, 1);
-    assert.equal(res.user_funnel.all_time_pg.desktop_signed_in_users, 1);
+    assert.equal(res.user_funnel.all_time_pg.desktop_signed_in_users, 2);
     assert.equal(res.user_funnel.all_time_pg.cloud_save_users, 1);
     assert.equal(res.user_funnel.stages.new_registered_users, 1);
     assert.equal(res.user_funnel.stages.engaged_users_in_window, 1);
+    // u_real_1 created desktop session 3d ago inside 7d window -> retained; u_real_2 created 20d ago (outside 7d window) -> NOT retained in 7d
+    assert.equal(res.user_funnel.stages.retained_registered_users, 1);
 
     const inclStaff = await queryAnalyticsFunnels(unconfiguredEnv, pool, {
       range: "7d",
