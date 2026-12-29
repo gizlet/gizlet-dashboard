@@ -718,16 +718,15 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
 
   const cleanBuckets: IpDayBucket[] = [];
   for (const bucket of ipDayBuckets.values()) {
-    const totalEntities = bucket.handheldKeys.size + bucket.desktopSigs.size;
-    if (totalEntities > LOW_CARDINALITY_IP_MAX_DEVICES) {
+    if (isHighFanoutIpDay(bucket.day, bucket.ipPrefix)) {
       highFanoutIpDays++;
       continue;
     }
     cleanBuckets.push(bucket);
-    // Measure cross-platform overlap strictly within unauthenticated desktop IP-days so
-    // registered cross-platform users (already subtracted from desktopAnonHouseholdsEst)
-    // are never deducted twice.
-    if (bucket.desktopSigs.size > 0 && !bucket.desktopAuthed && bucket.linkedUsers.size === 0) {
+    // Measure cross-platform overlap across all unauthenticated desktop IP-days
+    // (including desktops sharing a clean home IP with a signed-in handheld) while
+    // excluding authenticated desktops that are already subtracted from desktopAnonHouseholdsEst.
+    if (bucket.desktopSigs.size > 0 && !bucket.desktopAuthed) {
       cleanDesktopIpDays++;
       if (bucket.handheldKeys.size > 0) overlappingDesktopIpDays++;
     }
@@ -836,13 +835,16 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   const signedInDesktopUsers = activeDesktopUsersFiltered.size;
   const signedInDesktopSessions = siteScoped ? 0 : pg.window.activeDesktopSessions;
 
-  // Under single-site filters PG sessions are global and omitted, so use HTTP auth evidence
-  // on desktop rows to classify authenticated desktop households as registered rather than anonymous.
-  const siteScopedAuthedDesktop = siteScoped
-    ? calibratePlatform(desktopAuthedIps, desktopIpCountryWeights, desktopAuthedDailyIps, 0)
-    : { est: 0, peakDaily: 0 };
-  const effectiveSignedInDesktopUsers = siteScoped ? siteScopedAuthedDesktop.est : signedInDesktopUsers;
-  const effectiveSignedInDesktopSessions = siteScoped ? siteScopedAuthedDesktop.est : signedInDesktopSessions;
+  // Reconcile HTTP authentication evidence on desktop rows with PG desktop sessions so
+  // API-key or single-site authenticated desktops are classified as registered, never anonymous.
+  const httpAuthedDesktop = calibratePlatform(desktopAuthedIps, desktopIpCountryWeights, desktopAuthedDailyIps, 0);
+  const effectiveSignedInDesktopUsers = siteScoped
+    ? httpAuthedDesktop.est
+    : Math.max(signedInDesktopUsers, httpAuthedDesktop.est);
+  const effectiveSignedInDesktopSessions = siteScoped
+    ? httpAuthedDesktop.est
+    : Math.max(signedInDesktopSessions, httpAuthedDesktop.est);
+  const unlinkedAuthedDesktopUsers = Math.max(0, effectiveSignedInDesktopUsers - signedInDesktopUsers);
 
   // Household estimate uses user/household units (`effectiveSignedInDesktopUsers`), not session counts
   const overallDesktopHouseholds = calibratePlatform(
@@ -914,7 +916,7 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   }
 
   const registeredExactUsers = exactRegisteredClientUserIds.size;
-  const registeredClientUsers = registeredExactUsers + signedInUnlinkedHandhelds + siteScopedAuthedDesktop.est;
+  const registeredClientUsers = registeredExactUsers + signedInUnlinkedHandhelds + unlinkedAuthedDesktopUsers;
 
   const unregisteredProductUsers = anonHandheldClusters + desktopAnonOnlyUsers;
   const recommendedUsers = registeredClientUsers + unregisteredProductUsers;
@@ -936,12 +938,10 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
       retainedRegisteredSet.add(uid);
     }
   }
-  const siteScopedAuthedDesktopRetained = siteScoped
-    ? Math.min(siteScopedAuthedDesktop.est, siteScopedAuthedDesktopRetainedIps)
-    : 0;
+  const unlinkedAuthedDesktopRetained = Math.min(unlinkedAuthedDesktopUsers, siteScopedAuthedDesktopRetainedIps);
   const retainedRegisteredUsers = Math.min(
     registeredClientUsers,
-    retainedRegisteredSet.size + signedInUnlinkedRetained + siteScopedAuthedDesktopRetained,
+    retainedRegisteredSet.size + signedInUnlinkedRetained + unlinkedAuthedDesktopRetained,
   );
   const retainedUnregisteredUsers = anonRetainedClusters + desktopAnonRetainedOnlyUsers;
   const retainedProductUsers = retainedRegisteredUsers + retainedUnregisteredUsers;
@@ -985,8 +985,7 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
 
       for (const bucket of ipDayBuckets.values()) {
         if (bucket.day !== day) continue;
-        const totalEntities = bucket.handheldKeys.size + bucket.desktopSigs.size;
-        if (totalEntities > LOW_CARDINALITY_IP_MAX_DEVICES) continue;
+        if (isHighFanoutIpDay(bucket.day, bucket.ipPrefix)) continue;
 
         if (bucket.desktopSigs.size > 0 && bucket.handheldKeys.size > 0) {
           dayOverlappingDesktopIps++;

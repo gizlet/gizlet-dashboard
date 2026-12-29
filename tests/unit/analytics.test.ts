@@ -475,6 +475,94 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
   assert.equal(anonDeskRetained.user_funnel.stages.unregistered_product_users, 1);
   assert.equal(anonDeskRetained.user_funnel.stages.retained_unregistered_users, 1);
   assert.equal(anonDeskRetained.user_funnel.stages.retained_product_users, 1);
+
+  // Global (site=all) authenticated desktop without a PG desktop session (e.g. API key) classifies as registered
+  const globalAuthedDesk = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.77", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+    ],
+    pg: emptyPgSnapshot(),
+  });
+  assert.equal(globalAuthedDesk.install_funnel.unique_users_estimate.registered_client_users, 1);
+  assert.equal(globalAuthedDesk.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 0);
+  assert.equal(globalAuthedDesk.user_funnel.stages.unregistered_share_pct, 0);
+
+  // Signed-in handheld + unsigned desktop on same clean home IP deduplicate to 1 user (100% overlap)
+  const hhOnlyPg = emptyPgSnapshot();
+  hhOnlyPg.deviceToUser = new Map([["dev_hh_only", "u_hh_only"]]);
+  const hhOnlyOverlap = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [
+      { day: "2026-12-16 00:00:00", device_id: "dev_hh_only", client_ip: "192.0.2.88", country: "US", device_model: "R36S", requests: 10, store_requests: 5, install_requests: 0, authed_requests: 10 },
+    ],
+    desktopDailyRows: [
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "192.0.2.88", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 8, authed_requests: 0 },
+    ],
+    pg: hhOnlyPg,
+  });
+  assert.equal(hhOnlyOverlap.parameters.cross_platform_overlap_pct, 100);
+  assert.equal(hhOnlyOverlap.install_funnel.unique_users_estimate.recommended, 1);
+
+  // High-fanout safeguard uses raw count (6 devices incl. 1 staff -> still high-fanout after excluding staff)
+  const fanoutPg = emptyPgSnapshot();
+  fanoutPg.staffUserIds = new Set(["u_staff_f"]);
+  fanoutPg.deviceToUser = new Map([["dev_staff_f", "u_staff_f"]]);
+  const fanoutRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [
+      { day: "2026-12-16 00:00:00", device_id: "dev_staff_f", client_ip: "100.64.1.1", country: "CN", device_model: "R36S", requests: 5, store_requests: 2, install_requests: 0, authed_requests: 5 },
+      ...Array.from({ length: LOW_CARDINALITY_IP_MAX_DEVICES }, (_, i) => ({
+        day: "2026-12-16 00:00:00",
+        device_id: `dev_anon_f_${i + 1}`,
+        client_ip: "100.64.1.1",
+        country: "CN",
+        device_model: "R36S",
+        requests: 5,
+        store_requests: 2,
+        install_requests: 0,
+        authed_requests: 0,
+      })),
+    ],
+    desktopDailyRows: [],
+    pg: fanoutPg,
+  });
+  assert.equal(fanoutRes.parameters.high_fanout_ip_days, 1);
+  assert.equal(fanoutRes.install_funnel.unique_users_estimate.unregistered_handheld_users, LOW_CARDINALITY_IP_MAX_DEVICES);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {
