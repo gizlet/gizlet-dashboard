@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "../env.ts";
 import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
-import { asJson, isPgCode, queryAll, queryOne } from "../lib/pg.ts";
+import { asJson, isPgCode, queryAll, queryOne, withTransaction, type PgExecutor } from "../lib/pg.ts";
 
 export const platformRoutes = new Hono<{ Bindings: Env }>();
 
@@ -84,7 +84,7 @@ function formatPlatform(row: PlatformRow) {
 }
 
 async function checkAliasConflicts(
-  pool: import("pg").Pool,
+  pool: PgExecutor,
   selfId: string,
   aliases: readonly string[],
 ): Promise<string | null> {
@@ -162,30 +162,34 @@ platformRoutes.post("/api/v1/platforms", (c) =>
       return apiError(c, 400, "bad_request", "enabled must be a boolean");
     }
 
-    const aliasConflict = await checkAliasConflicts(pool, id, aliases);
-    if (aliasConflict) return apiError(c, 409, "conflict", aliasConflict);
+    const outcome: { error: string } | { created: PlatformRow } = await withTransaction(c.env, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('platforms:write'))");
 
-    // Also ensure the new platform's own id doesn't collide with another platform's alias.
-    const selfConflict = await checkAliasConflicts(pool, "__new__", [id]);
-    if (selfConflict) return apiError(c, 409, "conflict", `platform id "${id}" is already in use`);
+      const aliasConflict = await checkAliasConflicts(client, id, aliases);
+      if (aliasConflict) return { error: aliasConflict };
 
-    let created: PlatformRow;
-    try {
-      created = (await queryOne<PlatformRow>(
-        pool,
-        `INSERT INTO platforms (id, name, names, color, aliases, folder_hints, sort_order, enabled, system)
-         VALUES ($1, $2, $3::jsonb, $4, $5::text[], $6::text[], $7, $8, false)
-         RETURNING *`,
-        [id, name, JSON.stringify(names), colorRaw, aliases, folderHints, sortOrder, enabled],
-      ))!;
-    } catch (err) {
-      if (isPgCode(err, "23505")) {
-        return apiError(c, 409, "conflict", `platform "${id}" already exists`);
+      const selfConflict = await checkAliasConflicts(client, "__new__", [id]);
+      if (selfConflict) return { error: `platform id "${id}" is already in use` };
+
+      try {
+        const created = (await queryOne<PlatformRow>(
+          client,
+          `INSERT INTO platforms (id, name, names, color, aliases, folder_hints, sort_order, enabled, system)
+           VALUES ($1, $2, $3::jsonb, $4, $5::text[], $6::text[], $7, $8, false)
+           RETURNING *`,
+          [id, name, JSON.stringify(names), colorRaw, aliases, folderHints, sortOrder, enabled],
+        ))!;
+        return { created };
+      } catch (err) {
+        if (isPgCode(err, "23505")) {
+          return { error: `platform "${id}" already exists` };
+        }
+        throw err;
       }
-      throw err;
-    }
+    });
+    if ("error" in outcome) return apiError(c, 409, "conflict", outcome.error);
 
-    const formatted = formatPlatform({ ...created, gizlet_count: 0 });
+    const formatted = formatPlatform({ ...outcome.created, gizlet_count: 0 });
     await writeAudit(c.env, c.req.raw, actor, {
       action: "platform.create",
       targetType: "platform",
@@ -198,106 +202,127 @@ platformRoutes.post("/api/v1/platforms", (c) =>
 );
 
 platformRoutes.patch("/api/v1/platforms/:id", (c) =>
-  withStaff(c, { role: "admin" }, async (actor, pool) => {
+  withStaff(c, { role: "admin" }, async (actor) => {
     const id = c.req.param("id").trim().toLowerCase();
-    const existing = await queryOne<PlatformRow>(pool, "SELECT * FROM platforms WHERE id = $1", [id]);
-    if (!existing) return apiError(c, 404, "not_found", `platform "${id}" not found`);
-
     const body = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
     if (!body || typeof body !== "object") return apiError(c, 400, "bad_request", "JSON body required");
 
-    let name = existing.name;
+    let nextName: string | undefined;
     if (body.name !== undefined) {
       if (typeof body.name !== "string" || !body.name.trim() || body.name.trim().length > 64) {
         return apiError(c, 400, "bad_request", "name must be 1..64 characters");
       }
-      name = body.name.trim();
+      nextName = body.name.trim();
     }
 
-    let names = asJson<Record<string, string>>(existing.names, {});
+    let nextNames: Record<string, string> | undefined;
     if (body.names !== undefined) {
       const parsed = normalizeNames(body.names);
       if ("error" in parsed) return apiError(c, 400, "bad_request", parsed.error);
-      names = parsed;
+      nextNames = parsed;
     }
 
-    let color = existing.color;
+    let nextColor: string | undefined;
     if (body.color !== undefined) {
       const colorRaw = typeof body.color === "string" ? body.color.trim().toLowerCase() : "";
       if (!HEX_COLOR_RE.test(colorRaw)) {
         return apiError(c, 400, "bad_request", "color must be a #RRGGBB hex code");
       }
-      color = colorRaw;
+      nextColor = colorRaw;
     }
 
-    let aliases = Array.isArray(existing.aliases) ? existing.aliases : [];
+    let nextAliases: string[] | undefined;
     if (body.aliases !== undefined) {
       const parsed = normalizeStringList(body.aliases, "aliases");
       if (!Array.isArray(parsed)) return apiError(c, 400, "bad_request", parsed.error);
-      const conflict = await checkAliasConflicts(pool, id, parsed);
-      if (conflict) return apiError(c, 409, "conflict", conflict);
-      aliases = parsed;
+      nextAliases = parsed;
     }
 
-    let folderHints = Array.isArray(existing.folder_hints) ? existing.folder_hints : [];
+    let nextFolderHints: string[] | undefined;
     if (body.folder_hints !== undefined) {
       const parsed = normalizeStringList(body.folder_hints, "folder_hints");
       if (!Array.isArray(parsed)) return apiError(c, 400, "bad_request", parsed.error);
-      folderHints = parsed;
+      nextFolderHints = parsed;
     }
 
-    let sortOrder = Number(existing.sort_order ?? 100);
+    let nextSortOrder: number | undefined;
     if (body.sort_order !== undefined) {
       const n = Number(body.sort_order);
       if (!Number.isInteger(n) || n < -1000 || n > 100_000) {
         return apiError(c, 400, "bad_request", "sort_order must be an integer between -1000 and 100000");
       }
-      sortOrder = n;
+      nextSortOrder = n;
     }
 
-    let enabled = Boolean(existing.enabled);
+    let nextEnabled: boolean | undefined;
     if (body.enabled !== undefined) {
       if (typeof body.enabled !== "boolean") {
         return apiError(c, 400, "bad_request", "enabled must be a boolean");
       }
-      if (existing.system && !body.enabled) {
-        return apiError(c, 400, "bad_request", "system platforms cannot be disabled");
-      }
-      enabled = body.enabled;
+      nextEnabled = body.enabled;
     }
 
-    const updated = (await queryOne<PlatformRow>(
-      pool,
-      `UPDATE platforms
-          SET name = $2,
-              names = $3::jsonb,
-              color = $4,
-              aliases = $5::text[],
-              folder_hints = $6::text[],
-              sort_order = $7,
-              enabled = $8,
-              updated_at = now()
-        WHERE id = $1
-        RETURNING *`,
-      [id, name, JSON.stringify(names), color, aliases, folderHints, sortOrder, enabled],
-    ))!;
+    const outcome = await withTransaction(c.env, async (client) => {
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('platforms:write'))");
+      const existing = await queryOne<PlatformRow>(client, "SELECT * FROM platforms WHERE id = $1 FOR UPDATE", [id]);
+      if (!existing) return { status: 404 as const, code: "not_found", message: `platform "${id}" not found` };
 
-    const countRow = await queryOne<{ n: number }>(
-      pool,
-      "SELECT COUNT(*)::integer AS n FROM gizlets WHERE kind = 'app' AND COALESCE(platform, 'native') = $1",
-      [id],
-    );
-    const before = formatPlatform(existing);
-    const after = formatPlatform({ ...updated, gizlet_count: Number(countRow?.n ?? 0) });
+      if (existing.system && nextEnabled === false) {
+        return { status: 400 as const, code: "bad_request", message: "system platforms cannot be disabled" };
+      }
+      if (nextAliases !== undefined) {
+        const conflict = await checkAliasConflicts(client, id, nextAliases);
+        if (conflict) return { status: 409 as const, code: "conflict", message: conflict };
+      }
+
+      const name = nextName ?? existing.name;
+      const names = nextNames ?? asJson<Record<string, string>>(existing.names, {});
+      const color = nextColor ?? existing.color;
+      const aliases = nextAliases ?? (Array.isArray(existing.aliases) ? existing.aliases : []);
+      const folderHints = nextFolderHints ?? (Array.isArray(existing.folder_hints) ? existing.folder_hints : []);
+      const sortOrder = nextSortOrder ?? Number(existing.sort_order ?? 100);
+      const enabled = nextEnabled ?? Boolean(existing.enabled);
+
+      const updated = (await queryOne<PlatformRow>(
+        client,
+        `UPDATE platforms
+            SET name = $2,
+                names = $3::jsonb,
+                color = $4,
+                aliases = $5::text[],
+                folder_hints = $6::text[],
+                sort_order = $7,
+                enabled = $8,
+                updated_at = now()
+          WHERE id = $1
+          RETURNING *`,
+        [id, name, JSON.stringify(names), color, aliases, folderHints, sortOrder, enabled],
+      ))!;
+
+      const countRow = await queryOne<{ n: number }>(
+        client,
+        "SELECT COUNT(*)::integer AS n FROM gizlets WHERE kind = 'app' AND COALESCE(platform, 'native') = $1",
+        [id],
+      );
+      return {
+        status: 200 as const,
+        before: formatPlatform(existing),
+        after: formatPlatform({ ...updated, gizlet_count: Number(countRow?.n ?? 0) }),
+      };
+    });
+
+    if (outcome.status !== 200) {
+      return apiError(c, outcome.status, outcome.code, outcome.message);
+    }
 
     await writeAudit(c.env, c.req.raw, actor, {
       action: "platform.update",
       targetType: "platform",
       targetId: id,
-      before,
-      after,
+      before: outcome.before,
+      after: outcome.after,
     });
 
-    return c.json({ platform: after }, 200, { "cache-control": "no-store" });
+    return c.json({ platform: outcome.after }, 200, { "cache-control": "no-store" });
   }),
 );

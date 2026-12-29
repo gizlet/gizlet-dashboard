@@ -114,22 +114,48 @@ describe("platforms CRUD and requires_local_assets curation guards", () => {
       assert.equal(patched.platform.enabled, false);
       assert.equal(patched.platform.sort_order, 375);
 
+      // Concurrent PATCHes on disjoint fields preserve both updates cleanly
+      const [pColor, pOrder] = await Promise.all([
+        req("/api/v1/platforms/c64", "PATCH", { color: "#123456" }),
+        req("/api/v1/platforms/c64", "PATCH", { sort_order: 380 }),
+      ]);
+      assert.equal(pColor.status, 200);
+      assert.equal(pOrder.status, 200);
+      const afterConcurrent = (
+        await (await req("/api/v1/platforms")).json()
+      ) as { platforms: { id: string; color: string; sort_order: number }[] };
+      const c64 = afterConcurrent.platforms.find((p) => p.id === "c64");
+      assert.equal(c64?.color, "#123456");
+      assert.equal(c64?.sort_order, 380);
+
+      // Concurrent POSTs claiming the same alias: exactly one succeeds, one returns 409
+      const [c1, c2] = await Promise.all([
+        req("/api/v1/platforms", "POST", { id: "zx", name: "ZX", color: "#222222", aliases: ["speccy"] }),
+        req("/api/v1/platforms", "POST", { id: "amstrad", name: "Amstrad", color: "#333333", aliases: ["speccy"] }),
+      ]);
+      assert.deepEqual([c1.status, c2.status].sort(), [201, 409]);
+
       // System platforms cannot be disabled
       const disableNative = await req("/api/v1/platforms/native", "PATCH", { enabled: false });
       assert.equal(disableNative.status, 400);
       const disablePort = await req("/api/v1/platforms/port", "PATCH", { enabled: false });
       assert.equal(disablePort.status, 400);
 
-      // Audit logs written for platform.create and platform.update
+      // Audit logs written for platform.create and platform.update (including concurrent writes)
       const audits = (
         await pg.pool.query(
           "SELECT action, target_type, target_id FROM dashboard.audit_logs WHERE target_type = 'platform' ORDER BY id ASC",
         )
       ).rows;
-      assert.deepEqual(audits, [
+      assert.equal(audits.length, 5);
+      assert.deepEqual(audits.slice(0, 4), [
         { action: "platform.create", target_type: "platform", target_id: "c64" },
         { action: "platform.update", target_type: "platform", target_id: "c64" },
+        { action: "platform.update", target_type: "platform", target_id: "c64" },
+        { action: "platform.update", target_type: "platform", target_id: "c64" },
       ]);
+      assert.equal(audits[4]?.action, "platform.create");
+      assert.ok(["zx", "amstrad"].includes(audits[4]?.target_id));
     } finally {
       await pg.close();
     }

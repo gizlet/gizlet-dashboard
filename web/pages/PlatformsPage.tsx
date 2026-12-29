@@ -67,11 +67,14 @@ function parseCsvList(value: string): string[] {
     .filter(Boolean);
 }
 
-function buildNames(form: PlatformFormState): Record<string, string> {
-  const names: Record<string, string> = {};
+function buildNames(form: PlatformFormState, existing?: Record<string, string>): Record<string, string> {
+  const names: Record<string, string> = { ...(existing ?? {}) };
   if (form.nameZhCn.trim()) names["zh-CN"] = form.nameZhCn.trim();
+  else delete names["zh-CN"];
   if (form.nameZhTw.trim()) names["zh-TW"] = form.nameZhTw.trim();
+  else delete names["zh-TW"];
   if (form.nameJa.trim()) names.ja = form.nameJa.trim();
+  else delete names.ja;
   return names;
 }
 
@@ -157,7 +160,7 @@ export function PlatformsPage({ session }: { session: SessionInfo }) {
     const sortOrder = Number.parseInt(form.sortOrder.trim(), 10);
     const payload: Record<string, unknown> = {
       name: form.name.trim(),
-      names: buildNames(form),
+      names: buildNames(form, editing?.names),
       color: form.color.trim().toLowerCase(),
       aliases: parseCsvList(form.aliases),
       folder_hints: parseCsvList(form.folderHints),
