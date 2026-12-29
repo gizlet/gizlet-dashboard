@@ -581,6 +581,25 @@ test.describe("Gizlet Dashboard E2E", () => {
     await expect(page.getByRole("heading", { name: "估算参数" })).toBeVisible();
     await expect(page.getByText("零客户端遥测 · 服务端估算")).toBeVisible();
 
+    // Hovering across every funnel stage MUST cause 0px layout shift (no page jumping/jitter)
+    const measureLayout = () =>
+      page.evaluate(() => ({
+        scrollH: document.documentElement.scrollHeight,
+        svgRects: Array.from(document.querySelectorAll('svg[role="img"]')).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: Math.round(r.top + window.scrollY), height: Math.round(r.height) };
+        }),
+      }));
+    const baseline = await measureLayout();
+    expect(baseline.svgRects.length).toBe(3);
+    const stageButtons = page.locator('svg[role="img"] g[role="button"]');
+    const stageCount = await stageButtons.count();
+    expect(stageCount).toBeGreaterThanOrEqual(10);
+    for (let i = 0; i < stageCount; i++) {
+      await stageButtons.nth(i).hover();
+      expect(await measureLayout()).toEqual(baseline);
+    }
+
     // Verify URL sync when switching tabs
     await page.getByRole("tab", { name: "活跃度与来源" }).click();
     await expect(page).toHaveURL(/\/analytics\?tab=activity$/);
