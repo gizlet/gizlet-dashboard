@@ -46,7 +46,7 @@ const TAG_ALIASES: ReadonlyMap<string, string> = new Map([
   ["education", "learning"],
 ]);
 
-const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
 /** Safely normalize a Postgres `text[]` array or legacy JSON string into non-empty strings. */
 export function stringArray(raw: unknown): string[] {

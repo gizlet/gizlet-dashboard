@@ -65,6 +65,7 @@ interface GizletItem {
   publish: boolean;
   awesome: boolean;
   hero: boolean;
+  requires_local_assets?: boolean;
   cover_url?: string | null;
   marks: string[];
   scanned: boolean;
@@ -194,21 +195,37 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
   const [shelfFilter, setShelfFilter] = React.useState(
     (ALL_SHELVES as readonly string[]).includes(initialShelf) ? initialShelf : "",
   );
-  const [platformFilter, setPlatformFilter] = React.useState(
-    (FILTERABLE_PLATFORMS as readonly string[]).includes(initialPlatform) ? initialPlatform : "",
-  );
+  const [platformFilter, setPlatformFilter] = React.useState(initialPlatform);
   const [kindFilter, setKindFilter] = React.useState("");
   const [sourceFilter, setSourceFilter] = React.useState("");
   const [warnFilter, setWarnFilter] = React.useState("");
   const [publishFilter, setPublishFilter] = React.useState("");
   const [awesomeFilter, setAwesomeFilter] = React.useState("");
   const [heroFilter, setHeroFilter] = React.useState("");
+  const [localAssetsFilter, setLocalAssetsFilter] = React.useState("");
   const [sort, setSort] = React.useState("updated");
   const [inspectRepo, setInspectRepo] = React.useState<string | null>(params.get("inspect"));
   const { locale, t, tEnum, localizedName } = useI18n();
   const canCurate = session.abilities.gizlets;
   const awesomeMut = useToggleAwesome();
   const heroMut = useToggleHero();
+
+  const { data: platformsData } = useQuery({
+    queryKey: ["platforms"],
+    queryFn: () =>
+      apiFetch<{ platforms: { id: string; name: string; names: Record<string, string>; enabled: boolean }[] }>(
+        "/api/v1/platforms",
+      ),
+    staleTime: 60_000,
+  });
+  const filterPlatforms = React.useMemo(() => {
+    if (platformsData?.platforms?.length) {
+      return platformsData.platforms
+        .filter((p) => p.enabled)
+        .map((p) => ({ id: p.id, label: localizedName(p.names, p.name) }));
+    }
+    return FILTERABLE_PLATFORMS.map((id) => ({ id, label: id }));
+  }, [platformsData, localizedName]);
 
   React.useEffect(() => {
     const target = params.get("inspect");
@@ -227,10 +244,11 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
     if (publishFilter) p.set("publish", publishFilter);
     if (awesomeFilter) p.set("awesome", awesomeFilter);
     if (heroFilter) p.set("hero", heroFilter);
+    if (localAssetsFilter) p.set("requires_local_assets", localAssetsFilter);
     p.set("sort", sort);
     p.set("limit", "100");
     return p.toString();
-  }, [search, visFilter, shelfFilter, platformFilter, kindFilter, sourceFilter, warnFilter, publishFilter, awesomeFilter, heroFilter, sort]);
+  }, [search, visFilter, shelfFilter, platformFilter, kindFilter, sourceFilter, warnFilter, publishFilter, awesomeFilter, heroFilter, localAssetsFilter, sort]);
 
   const { data, isLoading } = useQuery({
     queryKey: ["gizlets", queryStr],
@@ -288,11 +306,14 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
             <div className="flex flex-wrap gap-1">
               {g.hero && heroBadge(t("gizlets.mark.hero"))}
               {g.awesome && awesomeBadge(t("gizlets.mark.awesome"))}
+              {g.requires_local_assets && <Badge variant="warning">{t("gizlets.mark.localAssets")}</Badge>}
               {g.scanned && <Badge variant="info">{t("gizlets.mark.scanned")}</Badge>}
               {g.warnings.length > 0 && (
                 <Badge variant="warning">{t("gizlets.mark.warnCount", { n: g.warnings.length })}</Badge>
               )}
-              {!g.hero && !g.awesome && !g.scanned && !g.warnings.length && <span className="text-muted-foreground">—</span>}
+              {!g.hero && !g.awesome && !g.requires_local_assets && !g.scanned && !g.warnings.length && (
+                <span className="text-muted-foreground">—</span>
+              )}
             </div>
           );
         },
@@ -304,9 +325,10 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               header: () => <div className="text-center">{t("gizlets.col.awesome")}</div>,
               cell: (info) => {
                 const g = info.row.original;
-                if (g.kind === "runtime") {
+                if (g.kind === "runtime" || (g.requires_local_assets && !g.awesome)) {
+                  const hint = g.kind === "runtime" ? t("gizlets.awesome.runtimeHint") : t("gizlets.awesome.localAssetsHint");
                   return (
-                    <div className="flex justify-center" title={t("gizlets.awesome.runtimeHint")}>
+                    <div className="flex justify-center" title={hint}>
                       <span className="text-muted-foreground">—</span>
                     </div>
                   );
@@ -328,9 +350,10 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               header: () => <div className="text-center">{t("gizlets.col.hero")}</div>,
               cell: (info) => {
                 const g = info.row.original;
-                if (g.kind === "runtime") {
+                if (g.kind === "runtime" || (g.requires_local_assets && !g.hero)) {
+                  const hint = g.kind === "runtime" ? t("gizlets.hero.runtimeHint") : t("gizlets.hero.localAssetsHint");
                   return (
-                    <div className="flex justify-center" title={t("gizlets.hero.runtimeHint")}>
+                    <div className="flex justify-center" title={hint}>
                       <span className="text-muted-foreground">—</span>
                     </div>
                   );
@@ -427,9 +450,9 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               className="w-full sm:w-auto"
             >
               <option value="">{t("gizlets.filter.allPlatforms")}</option>
-              {FILTERABLE_PLATFORMS.map((plat) => (
-                <option key={plat} value={plat}>
-                  {plat}
+              {filterPlatforms.map((plat) => (
+                <option key={plat.id} value={plat.id}>
+                  {plat.label === plat.id ? plat.id : `${plat.label} (${plat.id})`}
                 </option>
               ))}
             </NativeSelect>
@@ -493,6 +516,16 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               <option value="">{t("gizlets.filter.heroAny")}</option>
               <option value="1">{t("gizlets.filter.heroYes")}</option>
               <option value="0">{t("gizlets.filter.heroNo")}</option>
+            </NativeSelect>
+            <NativeSelect
+              value={localAssetsFilter}
+              onChange={(e) => setLocalAssetsFilter(e.target.value)}
+              aria-label={t("gizlets.filter.localAssetsAria")}
+              className="w-full sm:w-auto"
+            >
+              <option value="">{t("gizlets.filter.localAssetsAny")}</option>
+              <option value="0">{t("gizlets.filter.localAssetsNo")}</option>
+              <option value="1">{t("gizlets.filter.localAssetsYes")}</option>
             </NativeSelect>
             <NativeSelect
               value={sort}
@@ -694,6 +727,7 @@ function GizletInspectorSheet({
                   {visBadge(g.visibility, tEnum("vis", g.visibility))}
                   {g.hero && heroBadge(t("gizlets.mark.hero"))}
                   {g.awesome && awesomeBadge(t("gizlets.mark.awesome"))}
+                  {g.requires_local_assets && <Badge variant="warning">{t("gizlets.mark.localAssets")}</Badge>}
                   {shelfBadge(g.shelf, tEnum("shelf", g.shelf))}
                   {g.platform && <Badge className="font-mono">{g.platform}</Badge>}
                   {g.version && <Badge className="font-mono">v{g.version}</Badge>}
@@ -747,12 +781,16 @@ function GizletInspectorSheet({
                       <div className="min-w-0 space-y-0.5">
                         <div className="text-xs font-medium">{t("gizlets.inspector.awesome")}</div>
                         <p className="text-[11px] leading-relaxed text-muted-foreground">
-                          {g.kind === "runtime" ? t("gizlets.awesome.runtimeHint") : t("gizlets.inspector.awesomeDesc")}
+                          {g.kind === "runtime"
+                            ? t("gizlets.awesome.runtimeHint")
+                            : g.requires_local_assets
+                              ? t("gizlets.awesome.localAssetsHint")
+                              : t("gizlets.inspector.awesomeDesc")}
                         </p>
                       </div>
                       <Switch
                         checked={g.awesome}
-                        disabled={g.kind === "runtime" || awesomeMut.isPending}
+                        disabled={g.kind === "runtime" || (Boolean(g.requires_local_assets) && !g.awesome) || awesomeMut.isPending}
                         aria-label={t("gizlets.awesome.toggleAria", { name: localizedName(g.names, g.name) })}
                         onCheckedChange={(checked) => awesomeMut.mutate({ repo: g.repo, awesome: checked })}
                       />
@@ -761,17 +799,21 @@ function GizletInspectorSheet({
                       <div className="min-w-0 space-y-0.5">
                         <div className="flex items-center gap-1.5 text-xs font-medium">
                           <span>{t("gizlets.inspector.hero")}</span>
-                          {g.kind !== "runtime" && !g.cover_url && (
+                          {g.kind !== "runtime" && !g.requires_local_assets && !g.cover_url && (
                             <Badge variant="warning">{t("gizlets.hero.noCover")}</Badge>
                           )}
                         </div>
                         <p className="text-[11px] leading-relaxed text-muted-foreground">
-                          {g.kind === "runtime" ? t("gizlets.hero.runtimeHint") : t("gizlets.inspector.heroDesc")}
+                          {g.kind === "runtime"
+                            ? t("gizlets.hero.runtimeHint")
+                            : g.requires_local_assets
+                              ? t("gizlets.hero.localAssetsHint")
+                              : t("gizlets.inspector.heroDesc")}
                         </p>
                       </div>
                       <Switch
                         checked={g.hero}
-                        disabled={g.kind === "runtime" || heroMut.isPending}
+                        disabled={g.kind === "runtime" || (Boolean(g.requires_local_assets) && !g.hero) || heroMut.isPending}
                         aria-label={t("gizlets.hero.toggleAria", { name: localizedName(g.names, g.name) })}
                         onCheckedChange={(checked) => heroMut.mutate({ repo: g.repo, hero: checked })}
                       />

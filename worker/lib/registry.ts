@@ -40,6 +40,7 @@ export interface GizletRow {
   publish: boolean;
   awesome: boolean;
   hero: boolean;
+  requires_local_assets?: boolean;
   web_play: boolean;
   background: string[] | string;
   permissions?: string[] | string;
@@ -180,7 +181,8 @@ export async function setVisibility(
 export type SetGizletAwesomeResult =
   | { status: "ok"; before: boolean; changed: boolean; gizlet: GizletRow }
   | { status: "not_found" }
-  | { status: "runtime" };
+  | { status: "runtime" }
+  | { status: "requires_local_assets" };
 
 /** Toggle `public.gizlets.awesome` atomically without touching `marks`, `score`, or `fame_records`. */
 export async function setGizletAwesome(
@@ -192,6 +194,7 @@ export async function setGizletAwesome(
     const existing = await queryOne<GizletRow>(client, "SELECT * FROM gizlets WHERE repo = $1 FOR UPDATE", [repo]);
     if (!existing) return { status: "not_found" };
     if (existing.kind === "runtime") return { status: "runtime" };
+    if (awesome && Boolean(existing.requires_local_assets)) return { status: "requires_local_assets" };
     const before = Boolean(existing.awesome);
     if (before === awesome) {
       return { status: "ok", before, changed: false, gizlet: existing };
@@ -221,6 +224,7 @@ export async function setGizletHero(
     const existing = await queryOne<GizletRow>(client, "SELECT * FROM gizlets WHERE repo = $1 FOR UPDATE", [repo]);
     if (!existing) return { status: "not_found" };
     if (existing.kind === "runtime") return { status: "runtime" };
+    if (hero && Boolean(existing.requires_local_assets)) return { status: "requires_local_assets" };
     const before = Boolean(existing.hero);
     if (before === hero) {
       return { status: "ok", before, changed: false, gizlet: existing };

@@ -33,6 +33,8 @@ sessionRoutes.get("/api/v1/session", (c) =>
           moderation: hasRole(actor.roles, "curator"),
           dmca_reverse: isAdmin,
           handhelds: hasRole(actor.roles, "curator"),
+          platforms_read: hasRole(actor.roles, "curator"),
+          platforms_write: isAdmin,
           links: isAdmin,
           users: isAdmin,
           manage_admins: canManageAdmins,

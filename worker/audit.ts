@@ -19,6 +19,7 @@ export interface AuditEntryInput {
     | "user"
     | "link"
     | "handheld"
+    | "platform"
     | "season"
     | "comment"
     | "featured"

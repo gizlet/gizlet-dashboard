@@ -103,6 +103,7 @@ function gizletSummary(env: Env, g: GizletRow & { release_warnings?: unknown }) 
     publish: Boolean(g.publish),
     awesome: Boolean(g.awesome),
     hero: Boolean(g.hero),
+    requires_local_assets: Boolean(g.requires_local_assets),
     marks,
     scanned: marks.includes("scanned"),
     score: g.score,
@@ -132,6 +133,7 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     const publish = c.req.query("publish");
     const awesome = c.req.query("awesome");
     const hero = c.req.query("hero");
+    const requiresLocalAssets = c.req.query("requires_local_assets");
     const sort = c.req.query("sort") ?? "updated";
     const limit = Math.min(100, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
     const offset = Math.min(100_000, Math.max(0, Number.parseInt(c.req.query("offset") ?? "0", 10) || 0));
@@ -193,6 +195,8 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     else if (awesome === "1") where.push(`g.awesome`);
     if (hero === "0") where.push(`NOT g.hero`);
     else if (hero === "1") where.push(`g.hero`);
+    if (requiresLocalAssets === "0") where.push(`NOT g.requires_local_assets`);
+    else if (requiresLocalAssets === "1") where.push(`g.requires_local_assets`);
     if (warnings === "1") where.push(`coalesce(r.warnings, '[]'::jsonb) <> '[]'::jsonb`);
     else if (warnings === "0") where.push(`coalesce(r.warnings, '[]'::jsonb) = '[]'::jsonb`);
 
@@ -458,6 +462,9 @@ const setAwesomeHandler = (awesome: boolean) => (c: Parameters<typeof withStaff>
     if (result.status === "runtime") {
       return apiError(c, 400, "bad_request", "runtime gizlets cannot be marked awesome");
     }
+    if (result.status === "requires_local_assets") {
+      return apiError(c, 400, "bad_request", "gizlets requiring local assets cannot be marked awesome");
+    }
 
     await writeAudit(c.env, c.req.raw, actor, {
       action: awesome ? "gizlet.awesome.set" : "gizlet.awesome.clear",
@@ -482,6 +489,9 @@ const setHeroHandler = (hero: boolean) => (c: Parameters<typeof withStaff>[0]) =
     if (result.status === "not_found") return apiError(c, 404, "not_found", "gizlet is not indexed");
     if (result.status === "runtime") {
       return apiError(c, 400, "bad_request", "runtime gizlets cannot be marked hero");
+    }
+    if (result.status === "requires_local_assets") {
+      return apiError(c, 400, "bad_request", "gizlets requiring local assets cannot be marked hero");
     }
 
     await writeAudit(c.env, c.req.raw, actor, {
@@ -556,6 +566,7 @@ gizletRoutes.get("/api/v1/featured", (c) =>
           WHERE g.visibility = 'listed'
             AND g.publish
             AND g.kind <> 'runtime'
+            AND NOT g.requires_local_assets
             AND EXISTS (SELECT 1 FROM releases lr WHERE lr.repo = g.repo AND lr.tag = g.latest_tag AND lr.status = 'ready')${rankShelfClause}
           ORDER BY live_rank_score DESC, g.flame DESC, g.updated_at DESC, g.repo ASC
           LIMIT 60`,
@@ -566,7 +577,8 @@ gizletRoutes.get("/api/v1/featured", (c) =>
         `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
            FROM gizlets g
           WHERE g.awesome
-            AND g.kind <> 'runtime'${awesomeShelfClause}
+            AND g.kind <> 'runtime'
+            AND NOT g.requires_local_assets${awesomeShelfClause}
           ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC
           LIMIT 200`,
         awesomeBinder.params,
@@ -576,7 +588,8 @@ gizletRoutes.get("/api/v1/featured", (c) =>
         `SELECT g.*, gizlet_rank_score(g.flame, g.created_at, g.updated_at, $1::timestamptz) AS live_rank_score
            FROM gizlets g
           WHERE g.hero
-            AND g.kind <> 'runtime'${heroShelfClause}
+            AND g.kind <> 'runtime'
+            AND NOT g.requires_local_assets${heroShelfClause}
           ORDER BY g.flame DESC, g.updated_at DESC, g.repo ASC`,
         heroBinder.params,
       ),
@@ -591,6 +604,7 @@ gizletRoutes.get("/api/v1/featured", (c) =>
                 )::integer AS listed_count
            FROM gizlets g
           WHERE g.kind <> 'runtime'
+            AND NOT g.requires_local_assets
           GROUP BY 1`,
         countBinder.params,
       ),
