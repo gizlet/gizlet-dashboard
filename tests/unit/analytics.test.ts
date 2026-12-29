@@ -705,6 +705,107 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
   assert.equal(crossDayDiffPlatformRes.install_funnel.client_reach.desktop_est_devices, 2);
   assert.equal(crossDayDiffPlatformRes.install_funnel.engaged_installs.retained_desktop_est, 0);
   assert.equal(crossDayDiffPlatformRes.install_funnel.engaged_installs.retained_devices, 0);
+
+  // Regression: registered_active_users & registered_client_users MUST NEVER exceed Postgres total registered users
+  // even when signed-in users roam across dozens of bearer/cookie IPs or unlinked handheld devices
+  const prodCapPg = emptyPgSnapshot();
+  prodCapPg.allTime.registeredUsers = 249;
+  prodCapPg.window = {
+    activeOsUserIds: new Set(["u_1", "u_2", "u_3"]),
+    retainedOsUserIds: new Set(["u_1", "u_2"]),
+    activeOsDeviceCount: 4,
+    activeDesktopUserIds: new Set(["u_2", "u_3", "u_4"]),
+    retainedDesktopUserIds: new Set(["u_2"]),
+    activeDesktopIpPrefixes: new Set(["198.51.100.1"]),
+    activeDesktopUsersWithoutIp: 2,
+    activeDesktopSessions: 5,
+    activeDesktopWinSessions: 3,
+    activeDesktopMacSessions: 2,
+    retainedDesktopSessions: 2,
+    retainedDesktopWinSessions: 1,
+    retainedDesktopMacSessions: 1,
+    activeAnySessionUsers: 12,
+    newUsers: 2,
+    engagedUsers: 4,
+  };
+  const roamingDesktopRows = Array.from({ length: 40 }, (_, i) => ({
+    day: "2026-12-16 00:00:00",
+    category: (i % 2 === 0 ? "gizlet_windows" : "gizlet_macos") as "gizlet_windows" | "gizlet_macos",
+    client_ip: `198.51.100.${i + 10}`,
+    country: "US",
+    arch: i % 2 === 0 ? "x86_64" : "arm64",
+    client_version: "0.12.0",
+    requests: 10,
+    app_requests: 8,
+    authed_requests: 10,
+  }));
+  const unlinkedAuthedHandheldRows = Array.from({ length: 30 }, (_, i) => ({
+    day: "2026-12-16 00:00:00",
+    device_id: `dev_unlinked_${i}`,
+    client_ip: `113.87.10.${i + 1}`,
+    country: "CN",
+    device_model: "R36S",
+    requests: 10,
+    store_requests: 5,
+    install_requests: 1,
+    authed_requests: 10,
+  }));
+  const prodCapRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "30d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 100,
+    realIps: 90,
+    nonRealIps: 10,
+    directDownloadIps: 15,
+    osIntentIps: 20,
+    desktopIntentIps: 9,
+    intentRows: [],
+    handheldDailyRows: unlinkedAuthedHandheldRows,
+    desktopDailyRows: [
+      ...roamingDesktopRows,
+      // 1 genuinely anonymous desktop user on an unauthenticated IP
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "203.0.113.200", country: "US", arch: "x86_64", client_version: "0.12.0", requests: 10, app_requests: 8, authed_requests: 0 },
+    ],
+    pg: prodCapPg,
+  });
+  // Exact 4 unique PG client users (u_1..u_4), NEVER 4 + 30 + 40 = 74!
+  assert.equal(prodCapRes.install_funnel.unique_users_estimate.registered_client_users, 4);
+  assert.equal(prodCapRes.user_funnel.stages.registered_active_users, 12);
+  assert.ok(prodCapRes.user_funnel.stages.registered_active_users <= prodCapPg.allTime.registeredUsers);
+  // Desktop installs = 5 exact PG signed-in sessions + 1 anonymous desktop (NOT 40 roaming IPs!)
+  assert.equal(prodCapRes.install_funnel.client_reach.desktop_signed_in_est, 5);
+  assert.equal(prodCapRes.install_funnel.client_reach.desktop_anon_est, 1);
+  assert.equal(prodCapRes.install_funnel.client_reach.desktop_est_devices, 6);
+  // Mixed PG IP coverage: the 2 users missing PG IPs are reconciled against the 40 extra HTTP-authed IPs,
+  // preserving the 1 genuinely anonymous desktop user on 203.0.113.200
+  assert.equal(prodCapRes.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 1);
+  assert.equal(prodCapRes.install_funnel.intent.os_intent_ips, 20);
+  assert.equal(prodCapRes.install_funnel.intent.desktop_intent_ips, 9);
+
+  // Even when filtered to a single site, site-scoped registered users stay capped by Postgres active/all-time accounts
+  const siteCapRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "30d",
+    site: "gizlet.cc",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 100,
+    realIps: 90,
+    nonRealIps: 10,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: unlinkedAuthedHandheldRows,
+    desktopDailyRows: roamingDesktopRows,
+    pg: prodCapPg,
+  });
+  assert.ok(siteCapRes.user_funnel.stages.registered_active_users <= prodCapPg.window.activeAnySessionUsers);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {

@@ -56,6 +56,10 @@ const server = createServer((req, res) => {
         data = [{ non_real_ips: 11 }];
       } else if (sql.includes("AS direct_download_ips")) {
         data = [{ direct_download_ips: 8 }];
+      } else if (sql.includes("AS os_intent_ips")) {
+        data = [{ os_intent_ips: 16 }];
+      } else if (sql.includes("AS desktop_intent_ips")) {
+        data = [{ desktop_intent_ips: 5 }];
       } else if (sql.includes("blob2 = 'web.install'") && sql.includes("GROUP BY route_group")) {
         data = [
           { route_group: "web.install", unique_ips: 14, requests: 22 },
