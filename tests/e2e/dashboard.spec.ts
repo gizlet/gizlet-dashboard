@@ -543,11 +543,13 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.goto("/analytics");
     await expect(page.getByRole("tab", { name: "Installs & User Funnels" })).toHaveAttribute("data-state", "active");
     await expect(page.getByText("Zero client telemetry · Server-side estimate")).toBeVisible();
-    await expect(page.getByText("Predicted Total Installs")).toBeVisible();
-    await expect(page.getByText("Unique Installed Users")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Install Funnel (Devices)" })).toBeVisible();
+    await expect(page.getByText("Handheld Installs", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Desktop Installs", { exact: true }).first()).toBeVisible();
+    await expect(page.getByText("Real Unique Users", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Handheld Install Funnel (Devices)" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Desktop Install Funnel (Devices)" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Real User Funnel (People)" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Calibration Parameters (Auto-Measured)" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Calibration Parameters" })).toBeVisible();
     await expect(page.getByText("IP Drift Factor")).toBeVisible();
     await expect(page.getByText("Unregistered Share")).toBeVisible();
     await expect(page.getByText("Same-Wi-Fi Merge Rate")).toBeVisible();
@@ -573,9 +575,10 @@ test.describe("Gizlet Dashboard E2E", () => {
     // Switch to Chinese and verify localized funnel headings & parameters
     await page.getByRole("button", { name: "中文", exact: true }).click();
     await expect(page.getByRole("tab", { name: "装机与用户漏斗" })).toHaveAttribute("data-state", "active");
-    await expect(page.getByRole("heading", { name: "装机量漏斗（按设备 · 台）" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "掌机装机量漏斗（质子 OS · 台）" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "桌面版装机量漏斗（Win + Mac · 台）" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "真实用户漏斗（按去重用户 · 人）" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "估算参数（由当前窗口真实流量自动校准）" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "估算参数" })).toBeVisible();
     await expect(page.getByText("零客户端遥测 · 服务端估算")).toBeVisible();
 
     // Verify URL sync when switching tabs

@@ -24,6 +24,8 @@ export interface AnalyticsFunnelsResponse {
       direct_download_ips: number;
       direct_os_download_ips: number;
       direct_desktop_download_ips: number;
+      os_intent_ips?: number;
+      desktop_intent_ips?: number;
       cdn_redirect_note: boolean;
     };
     client_reach: {
@@ -32,6 +34,8 @@ export interface AnalyticsFunnelsResponse {
       handheld_with_id: number;
       handheld_legacy_no_id: number;
       desktop_est_devices: number;
+      desktop_signed_in_est?: number;
+      desktop_anon_est?: number;
       desktop_windows_est: number;
       desktop_macos_est: number;
       desktop_raw_unique_ips: number;
@@ -43,8 +47,12 @@ export interface AnalyticsFunnelsResponse {
       app_installing_handhelds: number;
       retained_handhelds: number;
       retained_desktop_est: number;
+      desktop_windows_retained_est?: number;
+      desktop_macos_retained_est?: number;
       retained_devices: number;
       app_active_desktop_est: number;
+      desktop_windows_app_est?: number;
+      desktop_macos_app_est?: number;
       app_active_devices: number;
       multi_day_supported: boolean;
     };
@@ -164,8 +172,8 @@ function pctStr(part: number, total: number): string {
 
 /**
  * Compute smooth, proportional, legible trapezoid widths in [minW, maxW].
- * Uses gentle power compression so large drops (e.g. 50x) remain readable while
- * guaranteeing a visual step-down whenever the numeric value drops.
+ * Uses gentle power compression so large drops remain readable while guaranteeing
+ * a visual step-down whenever the numeric value drops.
  */
 function computeFunnelWidths(values: number[], maxW: number, minW: number): number[] {
   const peak = Math.max(1, ...values);
@@ -235,7 +243,6 @@ function VisualFunnelSvg({
         const midY = y1 + rowH / 2;
         const isSelected = i === selectedIdx;
 
-        // Connector neck between stage i and i+1
         let connector: React.ReactNode = null;
         if (i < stages.length - 1) {
           const ny1 = y2 + 2;
@@ -311,7 +318,6 @@ function VisualFunnelSvg({
                 }
               />
 
-              {/* Centered bold figure + unit */}
               <text
                 x={cx}
                 y={(midY + 6).toFixed(1)}
@@ -330,7 +336,6 @@ function VisualFunnelSvg({
                 ) : null}
               </text>
 
-              {/* Left stage label */}
               <text
                 x={152}
                 y={(midY - 2).toFixed(1)}
@@ -351,7 +356,6 @@ function VisualFunnelSvg({
                 {stage.leftSub}
               </text>
 
-              {/* Right concise breakdown */}
               <text
                 x={418}
                 y={(midY - 2).toFixed(1)}
@@ -381,6 +385,9 @@ function VisualFunnelSvg({
   );
 }
 
+const NUM_BADGES = ["①", "②", "③", "④", "⑤"];
+const numBadge = (idx: number) => NUM_BADGES[idx] ?? `${idx + 1}.`;
+
 export function AnalyticsFunnelsTab({
   range,
   site,
@@ -392,7 +399,8 @@ export function AnalyticsFunnelsTab({
 }) {
   const { t, tEnum } = useI18n();
   const [excludeStaff, setExcludeStaff] = React.useState(true);
-  const [selectedInstallId, setSelectedInstallId] = React.useState<string>("total_devices");
+  const [selectedOsId, setSelectedOsId] = React.useState<string>("os_devices");
+  const [selectedDesktopId, setSelectedDesktopId] = React.useState<string>("desktop_devices");
   const [selectedUserId, setSelectedUserId] = React.useState<string>("product_users");
   const [detailsOpen, setDetailsOpen] = React.useState(false);
 
@@ -434,157 +442,267 @@ export function AnalyticsFunnelsTab({
   const est = inst.unique_users_estimate;
   const reach = inst.client_reach;
   const engaged = inst.engaged_installs;
-  const totalDevices = reach.total_est_devices;
-  const intentTotal = inst.intent.install_page_ips + inst.intent.direct_download_ips;
-  const showIntentInsideFunnel = intentTotal > 0 && intentTotal >= totalDevices;
+  const webOnlyRegDelta = Math.max(0, usr.stages.registered_product_users - est.registered_client_users);
+  const realUsersTotal = usr.stages.real_product_users;
+  const realUsersLow = Math.min(realUsersTotal, est.low + webOnlyRegDelta);
+  const realUsersHigh = Math.max(realUsersTotal, est.high + webOnlyRegDelta);
 
-  // Backward-compatible fallbacks if older worker response is cached briefly
-  const retainedDevices =
-    typeof engaged.retained_devices === "number"
-      ? engaged.retained_devices
-      : engaged.multi_day_supported
-        ? engaged.retained_handhelds
-        : engaged.store_engaged_handhelds;
-  const retainedDesktopEst = typeof engaged.retained_desktop_est === "number" ? engaged.retained_desktop_est : 0;
-  const retainedHandheldDisplay = engaged.multi_day_supported
-    ? engaged.retained_handhelds
-    : engaged.store_engaged_handhelds;
-  const appActiveDesktopEst = typeof engaged.app_active_desktop_est === "number" ? engaged.app_active_desktop_est : 0;
+  const handheldTotal = reach.handheld_devices;
+  const desktopTotal = reach.desktop_est_devices;
+  const desktopSignedIn = typeof reach.desktop_signed_in_est === "number" ? reach.desktop_signed_in_est : 0;
+  const desktopAnon =
+    typeof reach.desktop_anon_est === "number"
+      ? reach.desktop_anon_est
+      : Math.max(0, desktopTotal - desktopSignedIn);
 
-  const devicePerUser = est.recommended > 0 ? (totalDevices / est.recommended).toFixed(2) : "1.00";
-  const handheldShare = totalDevices > 0 ? (reach.handheld_devices / totalDevices) * 100 : 0;
-  const desktopShare = totalDevices > 0 ? (reach.desktop_est_devices / totalDevices) * 100 : 0;
+  const osIntentIps =
+    typeof inst.intent.os_intent_ips === "number"
+      ? inst.intent.os_intent_ips
+      : Math.max(inst.intent.install_page_ips, inst.intent.direct_os_download_ips);
+  const desktopIntentIps =
+    typeof inst.intent.desktop_intent_ips === "number"
+      ? inst.intent.desktop_intent_ips
+      : inst.intent.direct_desktop_download_ips;
 
-  const regShare = est.recommended > 0 ? (est.registered_client_users / est.recommended) * 100 : 0;
-  const anonOsShare = est.recommended > 0 ? (est.unregistered_handheld_users / est.recommended) * 100 : 0;
-  const anonDeskShare = est.recommended > 0 ? (est.unregistered_desktop_only_users / est.recommended) * 100 : 0;
+  const showOsIntentInFunnel = osIntentIps > 0 && osIntentIps >= handheldTotal;
+  const showDesktopIntentInFunnel = desktopIntentIps > 0 && desktopIntentIps >= desktopTotal;
+
+  const desktopAppEst = typeof engaged.app_active_desktop_est === "number" ? engaged.app_active_desktop_est : 0;
+  const desktopWinAppEst =
+    typeof engaged.desktop_windows_app_est === "number" ? engaged.desktop_windows_app_est : 0;
+  const desktopMacAppEst = typeof engaged.desktop_macos_app_est === "number" ? engaged.desktop_macos_app_est : 0;
+
+  const desktopRetEst = typeof engaged.retained_desktop_est === "number" ? engaged.retained_desktop_est : 0;
+  const desktopWinRetEst =
+    typeof engaged.desktop_windows_retained_est === "number" ? engaged.desktop_windows_retained_est : 0;
+  const desktopMacRetEst =
+    typeof engaged.desktop_macos_retained_est === "number" ? engaged.desktop_macos_retained_est : 0;
+
+  const winShare = desktopTotal > 0 ? (reach.desktop_windows_est / desktopTotal) * 100 : 0;
+  const macShare = desktopTotal > 0 ? (reach.desktop_macos_est / desktopTotal) * 100 : 0;
+  const osIdShare = handheldTotal > 0 ? (reach.handheld_with_id / handheldTotal) * 100 : 0;
+  const osLegacyShare = handheldTotal > 0 ? (reach.handheld_legacy_no_id / handheldTotal) * 100 : 0;
 
   const fakeIpPct = Math.max(0, 100 - usr.purity.real_ip_pct);
   const unitDevices = t("analytics.funnels.unit.devices");
   const unitUsers = t("analytics.funnels.unit.users");
   const unitIps = t("analytics.funnels.unit.ips");
 
-  // Build Left Funnel: Install Estimation (strictly device-centric in 台/dev)
-  // Order follows the real device lifecycle: Intent -> Connected Installs -> App/Store Active -> Multi-day Retained
-  const installStages: FunnelStage[] = [];
-  if (showIntentInsideFunnel) {
-    installStages.push({
-      id: "intent",
-      title: t("analytics.funnels.install.s1Title"),
-      leftSub: t("analytics.funnels.install.s1Sub"),
-      value: intentTotal,
+  // ── Funnel 1: Handheld (GizletOS) Install Funnel (台) ──
+  const osStages: FunnelStage[] = [];
+  if (showOsIntentInFunnel) {
+    osStages.push({
+      id: "os_intent",
+      title: `① ${t("analytics.funnels.os.s1Title")}`,
+      leftSub: t("analytics.funnels.os.s1Sub"),
+      value: osIntentIps,
       unit: unitIps,
       color: "#64748b",
-      rightMain: t("analytics.funnels.install.s1RightMain", {
+      rightMain: t("analytics.funnels.os.s1RightMain", {
         page: inst.intent.install_page_ips.toLocaleString(),
-        dl: inst.intent.direct_download_ips.toLocaleString(),
+        dl: inst.intent.direct_os_download_ips.toLocaleString(),
       }),
       rightSub: t("analytics.funnels.install.s1RightSub"),
-      nextLabel: t("analytics.funnels.install.s1ToS2", { pct: pctStr(totalDevices, intentTotal) }),
-      detail: t("analytics.funnels.install.s1Detail", {
-        total: intentTotal.toLocaleString(),
+      nextLabel: t("analytics.funnels.os.s1ToS2", { pct: pctStr(handheldTotal, osIntentIps) }),
+      detail: t("analytics.funnels.os.s1Detail", {
+        total: osIntentIps.toLocaleString(),
         page: inst.intent.install_page_ips.toLocaleString(),
-        osDl: inst.intent.direct_os_download_ips.toLocaleString(),
-        deskDl: inst.intent.direct_desktop_download_ips.toLocaleString(),
+        dl: inst.intent.direct_os_download_ips.toLocaleString(),
       }),
     });
   }
+  const osOff = showOsIntentInFunnel ? 1 : 0;
+  const osStage4Val = engaged.multi_day_supported ? engaged.retained_handhelds : engaged.app_installing_handhelds;
 
-  const devStepOffset = showIntentInsideFunnel ? 1 : 0;
-  const numBadge = (idx: number) => ["①", "②", "③", "④", "⑤"][idx] ?? `${idx + 1}.`;
-
-  // Stage 3 = Store/App active devices consistently across all ranges (handhelds using Store/apps + app-active desktops)
-  // Stage 4 = Multi-day retained devices (7d-90d) or App-installing handhelds (24h)
-  const stage3Os = engaged.store_engaged_handhelds;
-  const stage3Desk = appActiveDesktopEst;
-  const stage3Devices = stage3Os + stage3Desk;
-
-  const stage4Devices = engaged.multi_day_supported ? retainedDevices : engaged.app_installing_handhelds;
-  const stage4Os = engaged.multi_day_supported ? retainedHandheldDisplay : engaged.app_installing_handhelds;
-  const stage4Desk = engaged.multi_day_supported ? retainedDesktopEst : 0;
-
-  installStages.push(
+  osStages.push(
     {
-      id: "total_devices",
-      title: `${numBadge(devStepOffset)} ${t("analytics.funnels.install.s2Title")}`,
-      leftSub: t("analytics.funnels.install.s2Sub"),
-      value: totalDevices,
+      id: "os_devices",
+      title: `${numBadge(osOff)} ${t("analytics.funnels.os.s2Title")}`,
+      leftSub: t("analytics.funnels.os.s2Sub"),
+      value: handheldTotal,
       unit: unitDevices,
       color: "#2563eb",
       highlight: true,
-      rightMain: t("analytics.funnels.install.s2RightMain", { os: reach.handheld_devices.toLocaleString() }),
-      rightSub: t("analytics.funnels.install.s2RightSub", { desk: reach.desktop_est_devices.toLocaleString() }),
-      nextLabel: t("analytics.funnels.install.s2ToS3", { pct: pctStr(stage3Devices, totalDevices) }),
-      detail: t("analytics.funnels.install.s2Detail", {
-        total: totalDevices.toLocaleString(),
-        os: reach.handheld_devices.toLocaleString(),
-        desk: reach.desktop_est_devices.toLocaleString(),
-        drift: params.ip_drift.overall.toFixed(2),
-        users: est.recommended.toLocaleString(),
+      rightMain: t("analytics.funnels.os.s2RightMain", { withId: reach.handheld_with_id.toLocaleString() }),
+      rightSub: t("analytics.funnels.os.s2RightSub", {
+        legacy: reach.handheld_legacy_no_id.toLocaleString(),
+        signin: params.os_signin_penetration_pct.toFixed(0),
+      }),
+      nextLabel: t("analytics.funnels.os.s2ToS3", { pct: pctStr(engaged.store_engaged_handhelds, handheldTotal) }),
+      detail: t("analytics.funnels.os.s2Detail", {
+        total: handheldTotal.toLocaleString(),
+        withId: reach.handheld_with_id.toLocaleString(),
+        legacy: reach.handheld_legacy_no_id.toLocaleString(),
+        signin: params.os_signin_penetration_pct.toFixed(1),
       }),
     },
     {
-      id: "app_devices",
-      title: `${numBadge(devStepOffset + 1)} ${t("analytics.funnels.install.s3Title")}`,
-      leftSub: t("analytics.funnels.install.s3Sub"),
-      value: stage3Devices,
+      id: "os_store",
+      title: `${numBadge(osOff + 1)} ${t("analytics.funnels.os.s3Title")}`,
+      leftSub: t("analytics.funnels.os.s3Sub"),
+      value: engaged.store_engaged_handhelds,
       unit: unitDevices,
       color: "#0284c7",
-      rightMain: t("analytics.funnels.install.s3RightMain", { pct: pctStr(stage3Devices, totalDevices) }),
-      rightSub: t("analytics.funnels.install.s3RightSub", {
-        os: stage3Os.toLocaleString(),
-        desk: stage3Desk.toLocaleString(),
+      rightMain: t("analytics.funnels.os.s3RightMain", {
+        pct: pctStr(engaged.store_engaged_handhelds, handheldTotal),
+      }),
+      rightSub: t("analytics.funnels.os.s3RightSub", {
+        apps: engaged.app_installing_handhelds.toLocaleString(),
       }),
       nextLabel: engaged.multi_day_supported
-        ? stage3Devices > 0 && stage4Devices <= stage3Devices
-          ? t("analytics.funnels.install.s3ToS4MultiDay", { pct: pctStr(stage4Devices, stage3Devices) })
-          : t("analytics.funnels.install.s3ToS4MultiDayAlt")
-        : stage3Devices > 0 && stage4Devices <= stage3Devices
-          ? t("analytics.funnels.install.s3ToS4Day", { pct: pctStr(stage4Devices, stage3Devices) })
-          : t("analytics.funnels.install.s3ToS4DayAlt"),
-      detail: t("analytics.funnels.install.s3Detail", {
-        total: stage3Devices.toLocaleString(),
-        os: stage3Os.toLocaleString(),
-        desk: stage3Desk.toLocaleString(),
+        ? engaged.store_engaged_handhelds > 0 && osStage4Val <= engaged.store_engaged_handhelds
+          ? t("analytics.funnels.os.s3ToS4MultiDay", {
+              pct: pctStr(osStage4Val, engaged.store_engaged_handhelds),
+            })
+          : t("analytics.funnels.os.s3ToS4MultiDayAlt")
+        : engaged.store_engaged_handhelds > 0 && osStage4Val <= engaged.store_engaged_handhelds
+          ? t("analytics.funnels.os.s3ToS4Day", {
+              pct: pctStr(osStage4Val, engaged.store_engaged_handhelds),
+            })
+          : t("analytics.funnels.os.s3ToS4DayAlt"),
+      detail: t("analytics.funnels.os.s3Detail", {
+        store: engaged.store_engaged_handhelds.toLocaleString(),
+        apps: engaged.app_installing_handhelds.toLocaleString(),
       }),
     },
     {
-      id: "retained_devices",
-      title: `${numBadge(devStepOffset + 2)} ${
-        engaged.multi_day_supported
-          ? t("analytics.funnels.install.s4TitleMultiDay")
-          : t("analytics.funnels.install.s4Title24h")
+      id: "os_retained",
+      title: `${numBadge(osOff + 2)} ${
+        engaged.multi_day_supported ? t("analytics.funnels.os.s4TitleMultiDay") : t("analytics.funnels.os.s4Title24h")
       }`,
       leftSub: engaged.multi_day_supported
-        ? t("analytics.funnels.install.s4SubMultiDay")
-        : t("analytics.funnels.install.s4Sub24h"),
-      value: stage4Devices,
+        ? t("analytics.funnels.os.s4SubMultiDay")
+        : t("analytics.funnels.os.s4Sub24h"),
+      value: osStage4Val,
       unit: unitDevices,
       color: "#0f766e",
       rightMain: engaged.multi_day_supported
-        ? t("analytics.funnels.install.s4RightMainMultiDay", { pct: pctStr(stage4Devices, totalDevices) })
-        : t("analytics.funnels.install.s4RightMain24h", { pct: pctStr(stage4Devices, totalDevices) }),
+        ? t("analytics.funnels.os.s4RightMainMultiDay", { pct: pctStr(osStage4Val, handheldTotal) })
+        : t("analytics.funnels.os.s4RightMain24h", { pct: pctStr(osStage4Val, handheldTotal) }),
       rightSub: engaged.multi_day_supported
-        ? t("analytics.funnels.install.s4RightSubMultiDay", {
-            os: stage4Os.toLocaleString(),
-            desk: stage4Desk.toLocaleString(),
-          })
-        : t("analytics.funnels.install.s4RightSub24h"),
+        ? t("analytics.funnels.os.s4RightSubMultiDay")
+        : t("analytics.funnels.os.s4RightSub24h"),
       detail: engaged.multi_day_supported
-        ? t("analytics.funnels.install.s4DetailMultiDay", {
-            total: stage4Devices.toLocaleString(),
-            os: stage4Os.toLocaleString(),
-            desk: stage4Desk.toLocaleString(),
+        ? t("analytics.funnels.os.s4DetailMultiDay", {
+            retained: engaged.retained_handhelds.toLocaleString(),
+            pct: pctStr(engaged.retained_handhelds, handheldTotal),
           })
-        : t("analytics.funnels.install.s4Detail24h", {
-            os: stage4Os.toLocaleString(),
+        : t("analytics.funnels.os.s4Detail24h", {
+            apps: engaged.app_installing_handhelds.toLocaleString(),
           }),
     },
   );
 
-  // Build Right Funnel: Real & Unregistered User Funnel (strictly user-centric in 人/users)
-  const regWithinProduct =
-    usr.stages.real_product_users > 0 && usr.stages.registered_active_users <= usr.stages.real_product_users;
+  // ── Funnel 2: Desktop (Windows + macOS) Install Funnel (台) ──
+  const desktopStages: FunnelStage[] = [];
+  if (showDesktopIntentInFunnel) {
+    desktopStages.push({
+      id: "desktop_intent",
+      title: `① ${t("analytics.funnels.desktop.s1Title")}`,
+      leftSub: t("analytics.funnels.desktop.s1Sub"),
+      value: desktopIntentIps,
+      unit: unitIps,
+      color: "#64748b",
+      rightMain: t("analytics.funnels.desktop.s1RightMain", {
+        dl: inst.intent.direct_desktop_download_ips.toLocaleString(),
+      }),
+      rightSub: t("analytics.funnels.install.s1RightSub"),
+      nextLabel: t("analytics.funnels.desktop.s1ToS2", { pct: pctStr(desktopTotal, desktopIntentIps) }),
+      detail: t("analytics.funnels.desktop.s1Detail", {
+        total: desktopIntentIps.toLocaleString(),
+      }),
+    });
+  }
+  const deskOff = showDesktopIntentInFunnel ? 1 : 0;
+  const deskStage4Val = engaged.multi_day_supported ? desktopRetEst : desktopSignedIn;
+
+  desktopStages.push(
+    {
+      id: "desktop_devices",
+      title: `${numBadge(deskOff)} ${t("analytics.funnels.desktop.s2Title")}`,
+      leftSub: t("analytics.funnels.desktop.s2Sub"),
+      value: desktopTotal,
+      unit: unitDevices,
+      color: "#4f46e5",
+      highlight: true,
+      rightMain: t("analytics.funnels.desktop.s2RightMain", {
+        win: reach.desktop_windows_est.toLocaleString(),
+        mac: reach.desktop_macos_est.toLocaleString(),
+      }),
+      rightSub: t("analytics.funnels.desktop.s2RightSub", {
+        signedIn: desktopSignedIn.toLocaleString(),
+        anon: desktopAnon.toLocaleString(),
+      }),
+      nextLabel: t("analytics.funnels.desktop.s2ToS3", { pct: pctStr(desktopAppEst, desktopTotal) }),
+      detail: t("analytics.funnels.desktop.s2Detail", {
+        total: desktopTotal.toLocaleString(),
+        win: reach.desktop_windows_est.toLocaleString(),
+        mac: reach.desktop_macos_est.toLocaleString(),
+        signedIn: desktopSignedIn.toLocaleString(),
+        anon: desktopAnon.toLocaleString(),
+        drift: params.ip_drift.overall.toFixed(2),
+      }),
+    },
+    {
+      id: "desktop_active",
+      title: `${numBadge(deskOff + 1)} ${t("analytics.funnels.desktop.s3Title")}`,
+      leftSub: t("analytics.funnels.desktop.s3Sub"),
+      value: desktopAppEst,
+      unit: unitDevices,
+      color: "#0284c7",
+      rightMain: t("analytics.funnels.desktop.s3RightMain", { pct: pctStr(desktopAppEst, desktopTotal) }),
+      rightSub: t("analytics.funnels.desktop.s3RightSub", {
+        win: desktopWinAppEst.toLocaleString(),
+        mac: desktopMacAppEst.toLocaleString(),
+      }),
+      nextLabel: engaged.multi_day_supported
+        ? desktopAppEst > 0 && deskStage4Val <= desktopAppEst
+          ? t("analytics.funnels.desktop.s3ToS4MultiDay", { pct: pctStr(deskStage4Val, desktopAppEst) })
+          : t("analytics.funnels.desktop.s3ToS4MultiDayAlt")
+        : desktopAppEst > 0 && deskStage4Val <= desktopAppEst
+          ? t("analytics.funnels.desktop.s3ToS4Day", { pct: pctStr(deskStage4Val, desktopAppEst) })
+          : t("analytics.funnels.desktop.s3ToS4DayAlt"),
+      detail: t("analytics.funnels.desktop.s3Detail", {
+        total: desktopAppEst.toLocaleString(),
+        win: desktopWinAppEst.toLocaleString(),
+        mac: desktopMacAppEst.toLocaleString(),
+      }),
+    },
+    {
+      id: "desktop_retained",
+      title: `${numBadge(deskOff + 2)} ${
+        engaged.multi_day_supported
+          ? t("analytics.funnels.desktop.s4TitleMultiDay")
+          : t("analytics.funnels.desktop.s4Title24h")
+      }`,
+      leftSub: engaged.multi_day_supported
+        ? t("analytics.funnels.desktop.s4SubMultiDay")
+        : t("analytics.funnels.desktop.s4Sub24h"),
+      value: deskStage4Val,
+      unit: unitDevices,
+      color: "#0f766e",
+      rightMain: engaged.multi_day_supported
+        ? t("analytics.funnels.desktop.s4RightMainMultiDay", { pct: pctStr(deskStage4Val, desktopTotal) })
+        : t("analytics.funnels.desktop.s4RightMain24h", { pct: pctStr(deskStage4Val, desktopTotal) }),
+      rightSub: engaged.multi_day_supported
+        ? t("analytics.funnels.desktop.s4RightSubMultiDay", {
+            win: desktopWinRetEst.toLocaleString(),
+            mac: desktopMacRetEst.toLocaleString(),
+          })
+        : t("analytics.funnels.desktop.s4RightSub24h"),
+      detail: engaged.multi_day_supported
+        ? t("analytics.funnels.desktop.s4DetailMultiDay", {
+            total: desktopRetEst.toLocaleString(),
+            win: desktopWinRetEst.toLocaleString(),
+            mac: desktopMacRetEst.toLocaleString(),
+          })
+        : t("analytics.funnels.desktop.s4Detail24h", {
+            signedIn: desktopSignedIn.toLocaleString(),
+          }),
+    },
+  );
+
+  // ── Funnel 3: Real & Unregistered User Funnel (人) ──
   const userStages: FunnelStage[] = [
     {
       id: "real_visitors",
@@ -614,7 +732,7 @@ export function AnalyticsFunnelsTab({
       leftSub: t("analytics.funnels.user.s2Sub"),
       value: usr.stages.real_product_users,
       unit: unitUsers,
-      color: "#4f46e5",
+      color: "#2563eb",
       highlight: true,
       rightMain: t("analytics.funnels.user.s2RightMain", {
         unreg: usr.stages.unregistered_product_users.toLocaleString(),
@@ -622,8 +740,8 @@ export function AnalyticsFunnelsTab({
       }),
       rightSub: t("analytics.funnels.user.s2RightSub", {
         reg: usr.stages.registered_product_users.toLocaleString(),
-        low: est.low.toLocaleString(),
-        high: est.high.toLocaleString(),
+        low: realUsersLow.toLocaleString(),
+        high: realUsersHigh.toLocaleString(),
       }),
       nextLabel: engaged.multi_day_supported
         ? t("analytics.funnels.user.s2ToS3MultiDay", {
@@ -634,9 +752,10 @@ export function AnalyticsFunnelsTab({
           }),
       detail: t("analytics.funnels.user.s2Detail", {
         total: usr.stages.real_product_users.toLocaleString(),
-        low: est.low.toLocaleString(),
-        high: est.high.toLocaleString(),
-        devices: totalDevices.toLocaleString(),
+        low: realUsersLow.toLocaleString(),
+        high: realUsersHigh.toLocaleString(),
+        os: handheldTotal.toLocaleString(),
+        desk: desktopTotal.toLocaleString(),
         unregPct: usr.stages.unregistered_share_pct.toFixed(1),
         unreg: usr.stages.unregistered_product_users.toLocaleString(),
         reg: usr.stages.registered_product_users.toLocaleString(),
@@ -681,13 +800,9 @@ export function AnalyticsFunnelsTab({
       value: usr.stages.registered_active_users,
       unit: unitUsers,
       color: "#059669",
-      rightMain: regWithinProduct
-        ? t("analytics.funnels.user.s4RightMainRate", {
-            pct: pctStr(usr.stages.registered_active_users, usr.stages.real_product_users),
-          })
-        : t("analytics.funnels.user.s4RightMainTotal", {
-            total: usr.all_time_pg.registered_users.toLocaleString(),
-          }),
+      rightMain: t("analytics.funnels.user.s4RightMainTotal", {
+        total: usr.all_time_pg.registered_users.toLocaleString(),
+      }),
       rightSub: t("analytics.funnels.user.s4RightSub", {
         newUsers: usr.stages.new_registered_users.toLocaleString(),
       }),
@@ -732,9 +847,13 @@ export function AnalyticsFunnelsTab({
     },
   ];
 
-  const installIdx = Math.max(
+  const osIdx = Math.max(
     0,
-    installStages.findIndex((s) => s.id === selectedInstallId),
+    osStages.findIndex((s) => s.id === selectedOsId),
+  );
+  const desktopIdx = Math.max(
+    0,
+    desktopStages.findIndex((s) => s.id === selectedDesktopId),
   );
   const userIdx = Math.max(
     0,
@@ -776,78 +895,83 @@ export function AnalyticsFunnelsTab({
         </label>
       </div>
 
-      {/* 1. Four Crisp Headline Numbers */}
+      {/* 1. Four Crisp Headline Numbers: Handheld (台) | Desktop (台) | Real Users (人) | Real Traffic (%) */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-        {/* KPI 1: Total Predicted Installs (Devices / 台) */}
+        {/* KPI 1: Handheld Installs (GizletOS / 台) */}
         <Card className="border-blue-500/40 bg-gradient-to-b from-blue-500/[0.06] to-card dark:border-blue-400/35 dark:from-blue-500/[0.1]">
           <CardContent className="flex flex-col gap-2 p-4">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-muted-foreground">{t("analytics.funnels.kpi.totalDevices")}</span>
-              <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                {t("analytics.funnels.kpi.devicesTag")}
-              </span>
+              <span className="font-medium text-muted-foreground">{t("analytics.funnels.kpi.handheldTitle")}</span>
+              <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400">GizletOS</span>
             </div>
             <div className="flex items-baseline gap-1.5">
-              <span className="tnum text-3xl font-bold tracking-tight">{totalDevices.toLocaleString()}</span>
+              <span className="tnum text-3xl font-bold tracking-tight">{handheldTotal.toLocaleString()}</span>
               <span className="text-xs font-medium text-muted-foreground">{unitDevices}</span>
             </div>
             <div className="truncate text-xs text-muted-foreground tnum">
-              {t("analytics.funnels.kpi.devicesSub", {
-                os: reach.handheld_devices.toLocaleString(),
-                desk: reach.desktop_est_devices.toLocaleString(),
-              })}
+              {engaged.multi_day_supported
+                ? t("analytics.funnels.kpi.handheldSubMultiDay", {
+                    withId: reach.handheld_with_id.toLocaleString(),
+                    retained: engaged.retained_handhelds.toLocaleString(),
+                  })
+                : t("analytics.funnels.kpi.handheldSub24h", {
+                    withId: reach.handheld_with_id.toLocaleString(),
+                    store: engaged.store_engaged_handhelds.toLocaleString(),
+                  })}
             </div>
             <div className="mt-0.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-sky-600" style={{ width: `${handheldShare}%` }} />
-              <div className="h-full rounded-full bg-indigo-500" style={{ width: `${desktopShare}%` }} />
+              <div className="h-full rounded-full bg-blue-600" style={{ width: `${osIdShare}%` }} />
+              <div className="h-full rounded-full bg-sky-400" style={{ width: `${osLegacyShare}%` }} />
             </div>
           </CardContent>
         </Card>
 
-        {/* KPI 2: Unique Installed Users (People / 人) */}
+        {/* KPI 2: Desktop Installs (Win + Mac / 台) */}
+        <Card className="border-indigo-500/35 bg-gradient-to-b from-indigo-500/[0.05] to-card dark:border-indigo-400/30 dark:from-indigo-500/[0.09]">
+          <CardContent className="flex flex-col gap-2 p-4">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-muted-foreground">{t("analytics.funnels.kpi.desktopTitle")}</span>
+              <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                Win + Mac
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1.5">
+              <span className="tnum text-3xl font-bold tracking-tight">{desktopTotal.toLocaleString()}</span>
+              <span className="text-xs font-medium text-muted-foreground">{unitDevices}</span>
+            </div>
+            <div className="truncate text-xs text-muted-foreground tnum">
+              {t("analytics.funnels.kpi.desktopSub", {
+                win: reach.desktop_windows_est.toLocaleString(),
+                mac: reach.desktop_macos_est.toLocaleString(),
+              })}
+            </div>
+            <div className="mt-0.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted">
+              <div className="h-full rounded-full bg-sky-500" style={{ width: `${winShare}%` }} />
+              <div className="h-full rounded-full bg-indigo-500" style={{ width: `${macShare}%` }} />
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* KPI 3: Real Unique Users (People / 人) */}
         <Card>
           <CardContent className="flex flex-col gap-2 p-4">
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="font-medium text-muted-foreground">{t("analytics.funnels.kpi.uniqueUsers")}</span>
               <span className="font-mono text-[11px] text-muted-foreground">
-                {t("analytics.funnels.kpi.usersTag")}
+                {t("analytics.funnels.kpi.usersRange", {
+                  low: realUsersLow.toLocaleString(),
+                  high: realUsersHigh.toLocaleString(),
+                })}
               </span>
             </div>
             <div className="flex items-baseline gap-1.5">
-              <span className="tnum text-3xl font-bold tracking-tight">{est.recommended.toLocaleString()}</span>
+              <span className="tnum text-3xl font-bold tracking-tight">{realUsersTotal.toLocaleString()}</span>
               <span className="text-xs font-medium text-muted-foreground">{unitUsers}</span>
             </div>
             <div className="truncate text-xs text-muted-foreground tnum">
-              {t("analytics.funnels.kpi.usersSub", {
-                low: est.low.toLocaleString(),
-                high: est.high.toLocaleString(),
-                ratio: devicePerUser,
-              })}
-            </div>
-            <div className="mt-0.5 flex h-1.5 gap-0.5 overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-emerald-500" style={{ width: `${regShare}%` }} />
-              <div className="h-full rounded-full bg-blue-600" style={{ width: `${anonOsShare}%` }} />
-              <div className="h-full rounded-full bg-indigo-500" style={{ width: `${anonDeskShare}%` }} />
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* KPI 3: Unregistered Direct Usage Share */}
-        <Card>
-          <CardContent className="flex flex-col gap-2 p-4">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-muted-foreground">
-                {t("analytics.funnels.kpi.unregisteredTitle")}
-              </span>
-            </div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="tnum text-3xl font-bold tracking-tight">
-                {usr.stages.unregistered_share_pct.toFixed(1)}%
-              </span>
-            </div>
-            <div className="truncate text-xs text-muted-foreground tnum">
-              {t("analytics.funnels.kpi.unregisteredSub", {
+              {t("analytics.funnels.kpi.usersSplitSub", {
                 unreg: usr.stages.unregistered_product_users.toLocaleString(),
+                pct: usr.stages.unregistered_share_pct.toFixed(0),
                 reg: usr.stages.registered_product_users.toLocaleString(),
               })}
             </div>
@@ -892,24 +1016,24 @@ export function AnalyticsFunnelsTab({
         </Card>
       </div>
 
-      {/* 2. Two True Tapered Visual Funnels: Left = Devices (台), Right = Users (人) */}
+      {/* 2. Row 1: Two Separate Install Funnels — Handheld (台) & Desktop (台) */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {/* Left Funnel: Install Estimation Funnel (by Devices) */}
+        {/* Funnel 1: Handheld Installs (GizletOS / 台) */}
         <Card className="flex flex-col">
           <CardHeader className="pb-2">
             <div className="min-w-0">
-              <CardTitle>{t("analytics.funnels.install.title")}</CardTitle>
-              <CardDescription>{t("analytics.funnels.install.desc")}</CardDescription>
+              <CardTitle>{t("analytics.funnels.os.title")}</CardTitle>
+              <CardDescription>{t("analytics.funnels.os.desc")}</CardDescription>
             </div>
           </CardHeader>
 
-          {!showIntentInsideFunnel && (
+          {!showOsIntentInFunnel && (
             <div className="mx-4 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border bg-muted/40 px-3 py-2 text-xs">
               <span className="text-muted-foreground">
-                {t("analytics.funnels.install.intentStrip", {
-                  total: intentTotal.toLocaleString(),
+                {t("analytics.funnels.os.intentStrip", {
+                  total: osIntentIps.toLocaleString(),
                   page: inst.intent.install_page_ips.toLocaleString(),
-                  dl: inst.intent.direct_download_ips.toLocaleString(),
+                  dl: inst.intent.direct_os_download_ips.toLocaleString(),
                 })}
               </span>
               <span className="text-[11px] text-amber-700 dark:text-amber-400">
@@ -921,21 +1045,62 @@ export function AnalyticsFunnelsTab({
           <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-2">
             <div className="my-auto overflow-hidden">
               <VisualFunnelSvg
-                stages={installStages}
-                selectedIdx={installIdx}
-                onSelect={(idx) => setSelectedInstallId(installStages[idx]!.id)}
-                ariaLabel={t("analytics.funnels.install.title")}
+                stages={osStages}
+                selectedIdx={osIdx}
+                onSelect={(idx) => setSelectedOsId(osStages[idx]!.id)}
+                ariaLabel={t("analytics.funnels.os.title")}
               />
             </div>
             <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              <span className="font-semibold text-foreground">{installStages[installIdx]!.title}：</span>
-              {installStages[installIdx]!.detail}
+              <span className="font-semibold text-foreground">{osStages[osIdx]!.title}：</span>
+              {osStages[osIdx]!.detail}
             </div>
           </CardContent>
         </Card>
 
-        {/* Right Funnel: Real & Unregistered User Funnel (by People) */}
+        {/* Funnel 2: Desktop Installs (Windows + macOS / 台) */}
         <Card className="flex flex-col">
+          <CardHeader className="pb-2">
+            <div className="min-w-0">
+              <CardTitle>{t("analytics.funnels.desktop.title")}</CardTitle>
+              <CardDescription>{t("analytics.funnels.desktop.desc")}</CardDescription>
+            </div>
+          </CardHeader>
+
+          {!showDesktopIntentInFunnel && (
+            <div className="mx-4 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border bg-muted/40 px-3 py-2 text-xs">
+              <span className="text-muted-foreground">
+                {t("analytics.funnels.desktop.intentStrip", {
+                  total: desktopIntentIps.toLocaleString(),
+                })}
+              </span>
+              <span className="text-[11px] text-amber-700 dark:text-amber-400">
+                {t("analytics.funnels.install.s1RightSub")}
+              </span>
+            </div>
+          )}
+
+          <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-2">
+            <div className="my-auto overflow-hidden">
+              <VisualFunnelSvg
+                stages={desktopStages}
+                selectedIdx={desktopIdx}
+                onSelect={(idx) => setSelectedDesktopId(desktopStages[idx]!.id)}
+                ariaLabel={t("analytics.funnels.desktop.title")}
+              />
+            </div>
+            <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+              <span className="font-semibold text-foreground">{desktopStages[desktopIdx]!.title}：</span>
+              {desktopStages[desktopIdx]!.detail}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* 3. Row 2: Funnel 3 (Real Users / 人) + Dedicated Calibration Parameters */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+        {/* Funnel 3: Real & Unregistered User Funnel */}
+        <Card className="flex flex-col xl:col-span-7">
           <CardHeader className="pb-2">
             <div className="min-w-0">
               <CardTitle>{t("analytics.funnels.user.title")}</CardTitle>
@@ -943,12 +1108,9 @@ export function AnalyticsFunnelsTab({
             </div>
           </CardHeader>
 
-          {/* Top Non-Real Traffic Filter Gate */}
           <div className="mx-4 mb-1 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed border-border bg-muted/40 px-3 py-2 text-xs">
             <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
-              <span>
-                {t("analytics.funnels.user.gateTotal", { total: usr.purity.total_ips.toLocaleString() })}
-              </span>
+              <span>{t("analytics.funnels.user.gateTotal", { total: usr.purity.total_ips.toLocaleString() })}</span>
               <span>→</span>
               <span className="inline-flex items-center rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-400 tnum">
                 {t("analytics.funnels.user.gateStripped", {
@@ -977,91 +1139,114 @@ export function AnalyticsFunnelsTab({
             </div>
           </CardContent>
         </Card>
+
+        {/* Calibration Parameters (2x2 clean grid + PG truth & dedup recap) */}
+        <Card className="flex flex-col overflow-hidden xl:col-span-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
+              <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
+              {t("analytics.funnels.params.title")}
+            </h3>
+            <span className="text-[11px] text-muted-foreground">{t("analytics.funnels.params.subtitle")}</span>
+          </div>
+
+          <div className="grid flex-1 grid-cols-1 divide-y divide-border sm:grid-cols-2 sm:divide-y-0">
+            <div
+              className="flex flex-col justify-center gap-1.5 p-4 transition-colors hover:bg-muted/40 sm:border-b sm:border-r sm:border-border"
+              title={t("analytics.funnels.params.ipDriftHint")}
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t("analytics.funnels.params.ipDriftLabel")}</span>
+                <span className="font-mono text-[11px]">k</span>
+              </div>
+              <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
+                {params.ip_drift.overall.toFixed(2)}×
+              </div>
+              <div className="tnum text-[11px] text-muted-foreground">
+                {t("analytics.funnels.params.ipDriftShort", {
+                  cn: params.ip_drift.cn.toFixed(2),
+                  nonCn: params.ip_drift.non_cn.toFixed(2),
+                })}
+              </div>
+            </div>
+
+            <div
+              className="flex flex-col justify-center gap-1.5 p-4 transition-colors hover:bg-muted/40 sm:border-b sm:border-border"
+              title={t("analytics.funnels.params.unregShareHint")}
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t("analytics.funnels.params.unregShareLabel")}</span>
+              </div>
+              <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
+                {params.unregistered_share_pct.toFixed(1)}%
+              </div>
+              <div className="tnum text-[11px] text-muted-foreground">
+                {t("analytics.funnels.params.unregShareShort", {
+                  osSignin: params.os_signin_penetration_pct.toFixed(1),
+                })}
+              </div>
+            </div>
+
+            <div
+              className="flex flex-col justify-center gap-1.5 p-4 transition-colors hover:bg-muted/40 sm:border-r sm:border-border"
+              title={t("analytics.funnels.params.sameDayMergeHint", { max: params.low_cardinality_ip_max })}
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t("analytics.funnels.params.sameDayMergeLabel")}</span>
+              </div>
+              <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
+                {params.same_day_ip_merge_pct.toFixed(1)}%
+              </div>
+              <div className="tnum text-[11px] text-muted-foreground">
+                {t("analytics.funnels.params.sameDayMergeShort", {
+                  highFanout: params.high_fanout_ip_days.toLocaleString(),
+                  overlap: params.cross_platform_overlap_pct.toFixed(0),
+                })}
+              </div>
+            </div>
+
+            <div
+              className="flex flex-col justify-center gap-1.5 p-4 transition-colors hover:bg-muted/40"
+              title={t("analytics.funnels.params.nonRealHint")}
+            >
+              <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <span>{t("analytics.funnels.params.nonRealLabel")}</span>
+              </div>
+              <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
+                {fakeIpPct.toFixed(1)}%
+              </div>
+              <div className="tnum text-[11px] text-muted-foreground">
+                {t("analytics.funnels.params.nonRealShort", {
+                  fakeIps: usr.purity.pure_non_real_ips.toLocaleString(),
+                  reqPct: params.non_real_traffic_pct.toFixed(1),
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5 border-t border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
+            <div className="tnum">
+              <span className="font-semibold text-foreground">{t("analytics.funnels.params.dedupSummaryLabel")}：</span>
+              {t("analytics.funnels.params.dedupSummary", {
+                os: handheldTotal.toLocaleString(),
+                desk: desktopTotal.toLocaleString(),
+                users: est.recommended.toLocaleString(),
+                low: est.low.toLocaleString(),
+                high: est.high.toLocaleString(),
+              })}
+            </div>
+            <div className="tnum">
+              <span className="font-semibold text-foreground">{t("analytics.funnels.params.pgSummaryLabel")}：</span>
+              {t("analytics.funnels.params.pgSummary", {
+                total: usr.all_time_pg.registered_users.toLocaleString(),
+                active: usr.stages.registered_active_users.toLocaleString(),
+                os: usr.all_time_pg.linked_handheld_users.toLocaleString(),
+                desk: usr.all_time_pg.desktop_signed_in_users.toLocaleString(),
+              })}
+            </div>
+          </div>
+        </Card>
       </div>
-
-      {/* 3. Dedicated Compact 4-Parameter Strip */}
-      <Card className="overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-          <h3 className="flex items-center gap-1.5 text-xs font-bold text-foreground">
-            <SlidersHorizontal className="h-3.5 w-3.5 text-muted-foreground" />
-            {t("analytics.funnels.params.title")}
-          </h3>
-          <span className="text-xs text-muted-foreground">{t("analytics.funnels.params.subtitle")}</span>
-        </div>
-        <div className="grid grid-cols-1 divide-y divide-border sm:grid-cols-2 sm:divide-y-0 lg:grid-cols-4 lg:divide-x">
-          <div
-            className="flex flex-col gap-1 px-4 py-3.5 transition-colors hover:bg-muted/40"
-            title={t("analytics.funnels.params.ipDriftHint")}
-          >
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t("analytics.funnels.params.ipDriftLabel")}</span>
-              <span className="font-mono text-[11px]">k</span>
-            </div>
-            <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
-              {params.ip_drift.overall.toFixed(2)}×
-            </div>
-            <div className="tnum text-[11px] text-muted-foreground">
-              {t("analytics.funnels.params.ipDriftShort", {
-                cn: params.ip_drift.cn.toFixed(2),
-                nonCn: params.ip_drift.non_cn.toFixed(2),
-              })}
-            </div>
-          </div>
-
-          <div
-            className="flex flex-col gap-1 px-4 py-3.5 transition-colors hover:bg-muted/40 sm:border-l sm:border-border lg:border-l-0"
-            title={t("analytics.funnels.params.unregShareHint")}
-          >
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t("analytics.funnels.params.unregShareLabel")}</span>
-            </div>
-            <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
-              {params.unregistered_share_pct.toFixed(1)}%
-            </div>
-            <div className="tnum text-[11px] text-muted-foreground">
-              {t("analytics.funnels.params.unregShareShort", {
-                osSignin: params.os_signin_penetration_pct.toFixed(1),
-              })}
-            </div>
-          </div>
-
-          <div
-            className="flex flex-col gap-1 px-4 py-3.5 transition-colors hover:bg-muted/40 sm:border-t sm:border-border lg:border-t-0"
-            title={t("analytics.funnels.params.sameDayMergeHint", { max: params.low_cardinality_ip_max })}
-          >
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t("analytics.funnels.params.sameDayMergeLabel")}</span>
-            </div>
-            <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
-              {params.same_day_ip_merge_pct.toFixed(1)}%
-            </div>
-            <div className="tnum text-[11px] text-muted-foreground">
-              {t("analytics.funnels.params.sameDayMergeShort", {
-                highFanout: params.high_fanout_ip_days.toLocaleString(),
-                overlap: params.cross_platform_overlap_pct.toFixed(0),
-              })}
-            </div>
-          </div>
-
-          <div
-            className="flex flex-col gap-1 px-4 py-3.5 transition-colors hover:bg-muted/40 sm:border-l sm:border-t sm:border-border lg:border-l-0 lg:border-t-0"
-            title={t("analytics.funnels.params.nonRealHint")}
-          >
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span>{t("analytics.funnels.params.nonRealLabel")}</span>
-            </div>
-            <div className="tnum font-mono text-2xl font-bold tracking-tight text-foreground">
-              {fakeIpPct.toFixed(1)}%
-            </div>
-            <div className="tnum text-[11px] text-muted-foreground">
-              {t("analytics.funnels.params.nonRealShort", {
-                fakeIps: usr.purity.pure_non_real_ips.toLocaleString(),
-                reqPct: params.non_real_traffic_pct.toFixed(1),
-              })}
-            </div>
-          </div>
-        </div>
-      </Card>
 
       {/* 4. Optional Collapsible Trend & Traffic Purity Drawer (Collapsed by Default) */}
       <Card className="overflow-hidden">
