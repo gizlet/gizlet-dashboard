@@ -190,6 +190,8 @@ export interface PgFunnelSnapshot {
     activeOsDeviceCount: number;
     activeDesktopUserIds: ReadonlySet<string>;
     retainedDesktopUserIds: ReadonlySet<string>;
+    activeDesktopIpPrefixes?: ReadonlySet<string>;
+    activeDesktopUsersWithoutIp?: number;
     activeDesktopSessions: number;
     activeAnySessionUsers: number;
     newUsers: number;
@@ -566,6 +568,12 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   const desktopIpDays = new Map<string, Set<string>>();
   const desktopWinIps = new Set<string>();
   const desktopMacIps = new Set<string>();
+  const desktopWinIpDays = new Map<string, Set<string>>();
+  const desktopMacIpDays = new Map<string, Set<string>>();
+  const desktopWinAppActiveIps = new Set<string>();
+  const desktopMacAppActiveIps = new Set<string>();
+  const desktopWinAppActiveDailyIps = new Map<string, Set<string>>();
+  const desktopMacAppActiveDailyIps = new Map<string, Set<string>>();
   const desktopSigs = new Set<string>();
   const desktopIpCountryWeights = new Map<string, Map<string, number>>();
   const desktopDailyIps = new Map<string, Set<string>>();
@@ -650,6 +658,21 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
         desktopWinDailyIps.set(day, s);
       }
       s.add(ipPrefix);
+      let pd = desktopWinIpDays.get(ipPrefix);
+      if (!pd) {
+        pd = new Set();
+        desktopWinIpDays.set(ipPrefix, pd);
+      }
+      pd.add(day);
+      if (row.app_requests > 0) {
+        desktopWinAppActiveIps.add(ipPrefix);
+        let pas = desktopWinAppActiveDailyIps.get(day);
+        if (!pas) {
+          pas = new Set();
+          desktopWinAppActiveDailyIps.set(day, pas);
+        }
+        pas.add(ipPrefix);
+      }
     } else {
       desktopMacIps.add(ipPrefix);
       recordCountryWeight(desktopMacIpCountries, ipPrefix, country, reqs);
@@ -659,6 +682,21 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
         desktopMacDailyIps.set(day, s);
       }
       s.add(ipPrefix);
+      let pd = desktopMacIpDays.get(ipPrefix);
+      if (!pd) {
+        pd = new Set();
+        desktopMacIpDays.set(ipPrefix, pd);
+      }
+      pd.add(day);
+      if (row.app_requests > 0) {
+        desktopMacAppActiveIps.add(ipPrefix);
+        let pas = desktopMacAppActiveDailyIps.get(day);
+        if (!pas) {
+          pas = new Set();
+          desktopMacAppActiveDailyIps.set(day, pas);
+        }
+        pas.add(ipPrefix);
+      }
     }
 
     const bucket = getBucket(day, ipPrefix);
@@ -877,65 +915,91 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
 
   const crossPlatformOverlapRate = cleanDesktopIpDays > 0 ? overlappingDesktopIpDays / cleanDesktopIpDays : 0;
 
-  // Calibrate unauthenticated desktop IPs directly when HTTP auth evidence is present so
-  // multiple registered desktop users sharing one household IP never erase anonymous desktop IPs.
-  const desktopAnonHttpIps = new Set<string>();
-  const desktopAnonHttpDailyIps = new Map<string, Set<string>>();
+  // Reconcile unauthenticated desktop HTTP IPs against both HTTP auth evidence and Postgres
+  // desktop session IPs so shared-IP registered users never erase unrelated anonymous IPs, while
+  // partially-authenticated PG registered users are never double-counted as anonymous.
+  const pgDesktopIps = !siteScoped && pg.window.activeDesktopIpPrefixes ? pg.window.activeDesktopIpPrefixes : null;
+  const desktopUnattributedIps = new Set<string>();
+  const desktopUnattributedDailyIps = new Map<string, Set<string>>();
   for (const [ip, days] of desktopIpDays) {
-    if (desktopAuthedIps.has(ip)) continue;
-    desktopAnonHttpIps.add(ip);
+    if (desktopAuthedIps.has(ip) || (pgDesktopIps && pgDesktopIps.has(ip))) continue;
+    desktopUnattributedIps.add(ip);
     for (const d of days) {
-      let s = desktopAnonHttpDailyIps.get(d);
+      let s = desktopUnattributedDailyIps.get(d);
       if (!s) {
         s = new Set();
-        desktopAnonHttpDailyIps.set(d, s);
+        desktopUnattributedDailyIps.set(d, s);
       }
       s.add(ip);
     }
   }
-  const desktopAnonHttpHouseholds = calibratePlatform(
-    desktopAnonHttpIps,
+  const desktopUnattributedHouseholds = calibratePlatform(
+    desktopUnattributedIps,
     desktopIpCountryWeights,
-    desktopAnonHttpDailyIps,
+    desktopUnattributedDailyIps,
     0,
   ).est;
-  const desktopAnonHouseholdsEst =
-    desktopAuthedIps.size > 0
-      ? desktopAnonHttpHouseholds
-      : Math.max(0, overallDesktopHouseholds.est - effectiveSignedInDesktopUsers);
-  const desktopAnonDevicesEst = Math.max(desktopAnonHouseholdsEst, desktopEstDevices - effectiveSignedInDesktopSessions);
+  const hasPgDesktopIpEvidence = pgDesktopIps !== null && pgDesktopIps.size > 0;
+  const unaccountedPgDesktopUsers = siteScoped
+    ? 0
+    : hasPgDesktopIpEvidence
+      ? Math.max(0, pg.window.activeDesktopUsersWithoutIp ?? 0)
+      : Math.max(0, signedInDesktopUsers - httpAuthedDesktop.est);
+  const desktopAnonHouseholdsEst = Math.max(0, desktopUnattributedHouseholds - unaccountedPgDesktopUsers);
+  const desktopAnonDevicesEst = Math.max(
+    desktopAnonHouseholdsEst,
+    desktopEstDevices - effectiveSignedInDesktopSessions,
+  );
   const desktopAnonOnlyUsers = Math.max(0, Math.round(desktopAnonHouseholdsEst * (1 - crossPlatformOverlapRate)));
-  const desktopAnonPeakDailyIps =
-    desktopAuthedIps.size > 0
-      ? Math.max(0, ...[0, ...[...desktopAnonHttpDailyIps.values()].map((s) => s.size)])
-      : Math.max(0, desktopPeakDailyIps - effectiveSignedInDesktopUsers);
+  const desktopUnattributedPeakDaily = Math.max(
+    0,
+    ...[...desktopUnattributedDailyIps.values()].map((s) => s.size),
+  );
+  const desktopAnonPeakDailyIps = Math.max(0, desktopUnattributedPeakDaily - unaccountedPgDesktopUsers);
   const desktopAnonPeakOnly = Math.max(
     0,
     Math.round(desktopAnonPeakDailyIps * (1 - crossPlatformOverlapRate)),
   );
 
-  // Estimate retained desktop devices (all desktop clients) & retained anonymous desktop-only users
-  const allDesktopRetainedIps = new Set<string>();
-  const allDesktopRetainedDailyIps = new Map<string, Set<string>>();
+  // Estimate retained & app-active desktop devices preserving Win + Mac platform multiplicity,
+  // plus retained anonymous desktop-only users.
+  const collectRetainedIps = (
+    ipDaysMap: Map<string, Set<string>>,
+    appActiveSet: Set<string>,
+  ): { ips: Set<string>; dailyIps: Map<string, Set<string>> } => {
+    const ips = new Set<string>();
+    const dailyIps = new Map<string, Set<string>>();
+    for (const [ip, days] of ipDaysMap) {
+      const meetsRetention = multiDaySupported ? days.size >= 2 : appActiveSet.has(ip);
+      if (!meetsRetention) continue;
+      ips.add(ip);
+      for (const d of days) {
+        let s = dailyIps.get(d);
+        if (!s) {
+          s = new Set();
+          dailyIps.set(d, s);
+        }
+        s.add(ip);
+      }
+    }
+    return { ips, dailyIps };
+  };
+
+  const allDesktopRetained = collectRetainedIps(desktopIpDays, desktopAppActiveIps);
+  const winDesktopRetained = collectRetainedIps(desktopWinIpDays, desktopWinAppActiveIps);
+  const macDesktopRetained = collectRetainedIps(desktopMacIpDays, desktopMacAppActiveIps);
+
   const anonDesktopRetainedIps = new Set<string>();
   const anonDesktopRetainedDailyIps = new Map<string, Set<string>>();
   let siteScopedAuthedDesktopRetainedIps = 0;
   for (const [ip, days] of desktopIpDays) {
     const meetsRetention = multiDaySupported ? days.size >= 2 : desktopAppActiveIps.has(ip);
     if (!meetsRetention) continue;
-    allDesktopRetainedIps.add(ip);
-    for (const d of days) {
-      let s = allDesktopRetainedDailyIps.get(d);
-      if (!s) {
-        s = new Set();
-        allDesktopRetainedDailyIps.set(d, s);
-      }
-      s.add(ip);
-    }
     if (desktopAuthedIps.has(ip)) {
       siteScopedAuthedDesktopRetainedIps++;
       continue;
     }
+    if (pgDesktopIps && pgDesktopIps.has(ip)) continue;
     anonDesktopRetainedIps.add(ip);
     for (const d of days) {
       let s = anonDesktopRetainedDailyIps.get(d);
@@ -946,16 +1010,53 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
       s.add(ip);
     }
   }
+  const allDesktopRetainedEst = calibratePlatform(
+    allDesktopRetained.ips,
+    desktopIpCountryWeights,
+    allDesktopRetained.dailyIps,
+    0,
+  ).est;
+  const winDesktopRetainedEst = calibratePlatform(
+    winDesktopRetained.ips,
+    desktopWinIpCountries,
+    winDesktopRetained.dailyIps,
+    0,
+  ).est;
+  const macDesktopRetainedEst = calibratePlatform(
+    macDesktopRetained.ips,
+    desktopMacIpCountries,
+    macDesktopRetained.dailyIps,
+    0,
+  ).est;
   const desktopRetainedDevicesEst = Math.min(
     desktopEstDevices,
     Math.max(
       siteScoped ? 0 : multiDaySupported ? retainedDesktopUsersFiltered.size : activeDesktopUsersFiltered.size,
-      calibratePlatform(allDesktopRetainedIps, desktopIpCountryWeights, allDesktopRetainedDailyIps, 0).est,
+      allDesktopRetainedEst,
+      winDesktopRetainedEst + macDesktopRetainedEst,
     ),
   );
+  const allDesktopAppActiveEst = calibratePlatform(
+    desktopAppActiveIps,
+    desktopIpCountryWeights,
+    desktopAppActiveDailyIps,
+    0,
+  ).est;
+  const winDesktopAppActiveEst = calibratePlatform(
+    desktopWinAppActiveIps,
+    desktopWinIpCountries,
+    desktopWinAppActiveDailyIps,
+    0,
+  ).est;
+  const macDesktopAppActiveEst = calibratePlatform(
+    desktopMacAppActiveIps,
+    desktopMacIpCountries,
+    desktopMacAppActiveDailyIps,
+    0,
+  ).est;
   const desktopAppActiveDevicesEst = Math.min(
     desktopEstDevices,
-    calibratePlatform(desktopAppActiveIps, desktopIpCountryWeights, desktopAppActiveDailyIps, 0).est,
+    Math.max(allDesktopAppActiveEst, winDesktopAppActiveEst + macDesktopAppActiveEst),
   );
   const desktopAnonRetainedHouseholds = calibratePlatform(
     anonDesktopRetainedIps,
@@ -1268,11 +1369,13 @@ async function queryPgFunnelSnapshot(
         user_id: string;
         client_id: string | null;
         distinct_devices: number;
+        ip_addresses: string[] | null;
         multi_day_retained: boolean;
       }>(
         `SELECT "userId" AS user_id,
                 "clientId" AS client_id,
                 count(DISTINCT COALESCE(NULLIF("deviceId", ''), id))::int AS distinct_devices,
+                array_remove(array_agg(DISTINCT NULLIF("ipAddress", '')), NULL) AS ip_addresses,
                 (
                   bool_or(
                     "createdAt" >= $1::timestamptz
@@ -1293,6 +1396,7 @@ async function queryPgFunnelSnapshot(
             user_id: string;
             client_id: string | null;
             distinct_devices: number;
+            ip_addresses: string[] | null;
             multi_day_retained: boolean;
           }[],
         };
@@ -1400,6 +1504,8 @@ async function queryPgFunnelSnapshot(
   const activeOsUserIds = new Set<string>();
   const activeDesktopUserIds = new Set<string>();
   const retainedDesktopUserIds = new Set<string>();
+  const activeDesktopIpPrefixes = new Set<string>();
+  let activeDesktopUsersWithoutIp = 0;
   const activeAnyUserIds = new Set<string>();
   let activeOsDeviceCount = 0;
   let activeDesktopSessions = 0;
@@ -1413,6 +1519,9 @@ async function queryPgFunnelSnapshot(
       activeDesktopUserIds.add(row.user_id);
       if (row.multi_day_retained) retainedDesktopUserIds.add(row.user_id);
       activeDesktopSessions += Number(row.distinct_devices ?? 0);
+      const normalizedIps = (row.ip_addresses ?? []).map((ip) => normalizeIpPrefix(ip)).filter(Boolean);
+      if (normalizedIps.length === 0) activeDesktopUsersWithoutIp++;
+      else for (const ip of normalizedIps) activeDesktopIpPrefixes.add(ip);
     }
   }
 
@@ -1426,6 +1535,8 @@ async function queryPgFunnelSnapshot(
       activeOsDeviceCount,
       activeDesktopUserIds,
       retainedDesktopUserIds,
+      activeDesktopIpPrefixes,
+      activeDesktopUsersWithoutIp,
       activeDesktopSessions,
       activeAnySessionUsers: activeAnyUserIds.size,
       newUsers: Number(c?.new_users ?? 0),

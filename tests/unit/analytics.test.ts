@@ -571,6 +571,8 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
     activeOsDeviceCount: 0,
     activeDesktopUserIds: new Set(["u_sh_1", "u_sh_2"]),
     retainedDesktopUserIds: new Set(["u_sh_1"]),
+    activeDesktopIpPrefixes: new Set(["198.51.100.70"]),
+    activeDesktopUsersWithoutIp: 0,
     activeDesktopSessions: 2,
     activeAnySessionUsers: 2,
     newUsers: 0,
@@ -612,6 +614,72 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
   assert.ok(sharedDeskRes.install_funnel.engaged_installs.retained_devices <= sharedDeskRes.install_funnel.client_reach.total_est_devices);
   // registered_active_users covers engaged_users_in_window when viewing all sites
   assert.equal(sharedDeskRes.user_funnel.stages.registered_active_users, 3);
+
+  // Partial HTTP auth evidence: 2 PG registered users on separate IPs where only 1 IP sends authed HTTP -> 2 users (not 3)
+  const partialAuthPg = emptyPgSnapshot();
+  partialAuthPg.window = {
+    activeOsUserIds: new Set(),
+    activeOsDeviceCount: 0,
+    activeDesktopUserIds: new Set(["u_pa_1", "u_pa_2"]),
+    retainedDesktopUserIds: new Set(),
+    activeDesktopSessions: 2,
+    activeAnySessionUsers: 2,
+    newUsers: 0,
+    engagedUsers: 0,
+  };
+  const partialAuthRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 2,
+    realIps: 2,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.80", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.81", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 6, authed_requests: 0 },
+    ],
+    pg: partialAuthPg,
+  });
+  assert.equal(partialAuthRes.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 0);
+  assert.equal(partialAuthRes.install_funnel.unique_users_estimate.recommended, 2);
+  assert.equal(partialAuthRes.install_funnel.unique_users_estimate.low, 2);
+  assert.equal(partialAuthRes.install_funnel.unique_users_estimate.high, 2);
+
+  // Windows + macOS sharing one IP, both app-active on 2 days -> 2 installs, 2 app-active, 2 retained (100%, not 50%)
+  const dualOsSameIpRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-15 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.90", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 0 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.90", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 0 },
+      { day: "2026-12-15 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.90", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 6, authed_requests: 0 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.90", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 6, authed_requests: 0 },
+    ],
+    pg: emptyPgSnapshot(),
+  });
+  assert.equal(dualOsSameIpRes.install_funnel.client_reach.desktop_est_devices, 2);
+  assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.app_active_desktop_est, 2);
+  assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.retained_desktop_est, 2);
+  assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.app_active_devices, 2);
+  assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.retained_devices, 2);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {
