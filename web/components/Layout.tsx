@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   Gamepad2,
+  Layers,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -63,6 +64,7 @@ const NAV_GROUPS: { labelKey: I18nKey; items: NavItem[] }[] = [
     labelKey: "nav.group.platform",
     items: [
       { to: "/handhelds", labelKey: "nav.handhelds", keywords: "handhelds ports links 掌机 短链", icon: Gamepad2, visible: (s) => s.abilities.handhelds },
+      { to: "/platforms", labelKey: "nav.platforms", keywords: "platforms roms emulators aliases 平台 模拟器", icon: Layers, visible: (s) => s.abilities.platforms_read },
       { to: "/users", labelKey: "nav.users", keywords: "users staff fame roles 用户 角色 声望", icon: Users, visible: (s) => s.abilities.users },
       { to: "/analytics", labelKey: "nav.analytics", keywords: "analytics traffic activity ip geo region agent installs funnel users unregistered bots 流量 活跃 地域 机型 装机量 漏斗 真实用户 未注册 匿名", icon: BarChart3, visible: (s) => s.abilities.analytics },
       { to: "/ops", labelKey: "nav.ops", keywords: "ops health audit log 健康 审计 日志", icon: Activity, visible: () => true },
@@ -78,6 +80,7 @@ const ROUTE_TITLE_KEYS: Record<string, I18nKey> = {
   "/blog": "nav.blog",
   "/moderation": "nav.moderation",
   "/handhelds": "nav.handhelds",
+  "/platforms": "nav.platforms",
   "/users": "nav.users",
   "/analytics": "nav.analytics",
   "/ops": "nav.ops",

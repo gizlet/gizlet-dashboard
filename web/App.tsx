@@ -13,6 +13,7 @@ import { QueuesPage } from "@/pages/QueuesPage";
 import { BlogPage } from "@/pages/BlogPage";
 import { ModerationPage } from "@/pages/ModerationPage";
 import { HandheldsPage } from "@/pages/HandheldsPage";
+import { PlatformsPage } from "@/pages/PlatformsPage";
 import { UsersPage } from "@/pages/UsersPage";
 import { AnalyticsPage } from "@/pages/AnalyticsPage";
 import { OpsPage } from "@/pages/OpsPage";
@@ -110,6 +111,12 @@ function DashboardShell({ dark, onToggleDark }: { dark: boolean; onToggleDark: (
           path="/handhelds"
           element={
             session.abilities.handhelds ? <HandheldsPage session={session} /> : <Navigate to="/overview" replace />
+          }
+        />
+        <Route
+          path="/platforms"
+          element={
+            session.abilities.platforms_read ? <PlatformsPage session={session} /> : <Navigate to="/overview" replace />
           }
         />
         <Route

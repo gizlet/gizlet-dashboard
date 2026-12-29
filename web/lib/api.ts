@@ -95,6 +95,8 @@ export interface SessionInfo {
     moderation: boolean;
     dmca_reverse: boolean;
     handhelds: boolean;
+    platforms_read: boolean;
+    platforms_write: boolean;
     links: boolean;
     users: boolean;
     manage_admins: boolean;
