@@ -325,7 +325,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               header: () => <div className="text-center">{t("gizlets.col.awesome")}</div>,
               cell: (info) => {
                 const g = info.row.original;
-                if (g.kind === "runtime" || g.requires_local_assets) {
+                if (g.kind === "runtime" || (g.requires_local_assets && !g.awesome)) {
                   const hint = g.kind === "runtime" ? t("gizlets.awesome.runtimeHint") : t("gizlets.awesome.localAssetsHint");
                   return (
                     <div className="flex justify-center" title={hint}>
@@ -350,7 +350,7 @@ export function GizletsPage({ session }: { session: SessionInfo }) {
               header: () => <div className="text-center">{t("gizlets.col.hero")}</div>,
               cell: (info) => {
                 const g = info.row.original;
-                if (g.kind === "runtime" || g.requires_local_assets) {
+                if (g.kind === "runtime" || (g.requires_local_assets && !g.hero)) {
                   const hint = g.kind === "runtime" ? t("gizlets.hero.runtimeHint") : t("gizlets.hero.localAssetsHint");
                   return (
                     <div className="flex justify-center" title={hint}>
@@ -790,7 +790,7 @@ function GizletInspectorSheet({
                       </div>
                       <Switch
                         checked={g.awesome}
-                        disabled={g.kind === "runtime" || Boolean(g.requires_local_assets) || awesomeMut.isPending}
+                        disabled={g.kind === "runtime" || (Boolean(g.requires_local_assets) && !g.awesome) || awesomeMut.isPending}
                         aria-label={t("gizlets.awesome.toggleAria", { name: localizedName(g.names, g.name) })}
                         onCheckedChange={(checked) => awesomeMut.mutate({ repo: g.repo, awesome: checked })}
                       />
@@ -813,7 +813,7 @@ function GizletInspectorSheet({
                       </div>
                       <Switch
                         checked={g.hero}
-                        disabled={g.kind === "runtime" || Boolean(g.requires_local_assets) || heroMut.isPending}
+                        disabled={g.kind === "runtime" || (Boolean(g.requires_local_assets) && !g.hero) || heroMut.isPending}
                         aria-label={t("gizlets.hero.toggleAria", { name: localizedName(g.names, g.name) })}
                         onCheckedChange={(checked) => heroMut.mutate({ repo: g.repo, hero: checked })}
                       />
