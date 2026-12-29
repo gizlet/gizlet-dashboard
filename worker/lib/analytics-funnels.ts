@@ -183,11 +183,13 @@ export interface DesktopDailyRow {
 
 export interface PgFunnelSnapshot {
   staffUserIds: ReadonlySet<string>;
+  staffIpPrefixes: ReadonlySet<string>;
   deviceToUser: ReadonlyMap<string, string>;
   window: {
     activeOsUserIds: ReadonlySet<string>;
     activeOsDeviceCount: number;
     activeDesktopUserIds: ReadonlySet<string>;
+    retainedDesktopUserIds: ReadonlySet<string>;
     activeDesktopSessions: number;
     activeAnySessionUsers: number;
     newUsers: number;
@@ -444,6 +446,37 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   const devices = new Map<string, HandheldDeviceState>();
   const ipDayBuckets = new Map<string, IpDayBucket>();
   const excludedStaffDeviceKeys = new Set<string>();
+  const staffHandheldIpDayCounts = new Map<string, number>();
+  const rawIpDayEntityCounts = new Map<string, Set<string>>();
+
+  const trackRawEntity = (day: string, ipPrefix: string, entityKey: string) => {
+    if (!day || !ipPrefix) return;
+    const bKey = `${day}|${ipPrefix}`;
+    let s = rawIpDayEntityCounts.get(bKey);
+    if (!s) {
+      s = new Set();
+      rawIpDayEntityCounts.set(bKey, s);
+    }
+    s.add(entityKey);
+  };
+
+  for (const row of input.handheldDailyRows) {
+    const day = (row.day || "").slice(0, 10);
+    const ipPrefix = normalizeIpPrefix(row.client_ip);
+    const rawId = (row.device_id ?? "").trim();
+    const key = rawId || (ipPrefix ? `legacy:${ipPrefix}:${(row.device_model ?? "").trim() || "unknown"}` : "");
+    if (day && ipPrefix && key) trackRawEntity(day, ipPrefix, `h:${key}`);
+  }
+  for (const row of input.desktopDailyRows) {
+    const day = (row.day || "").slice(0, 10);
+    const ipPrefix = normalizeIpPrefix(row.client_ip);
+    if (!day || !ipPrefix) continue;
+    const cat = row.category === "gizlet_macos" ? "gizlet_macos" : "gizlet_windows";
+    trackRawEntity(day, ipPrefix, `d:${cat}|${(row.arch ?? "").trim()}|${(row.client_version ?? "").trim()}`);
+  }
+
+  const isHighFanoutIpDay = (day: string, ipPrefix: string): boolean =>
+    (rawIpDayEntityCounts.get(`${day}|${ipPrefix}`)?.size ?? 0) > LOW_CARDINALITY_IP_MAX_DEVICES;
 
   const getBucket = (day: string, ipPrefix: string): IpDayBucket => {
     const bKey = `${day}|${ipPrefix}`;
@@ -472,6 +505,10 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     const isStaff = linkedUserId !== null && pg.staffUserIds.has(linkedUserId);
     if (isStaff) {
       excludedStaffDeviceKeys.add(key);
+      if (ipPrefix && !isHighFanoutIpDay(day, ipPrefix)) {
+        const bKey = `${day}|${ipPrefix}`;
+        staffHandheldIpDayCounts.set(bKey, (staffHandheldIpDayCounts.get(bKey) ?? 0) + 1);
+      }
       if (excludeStaff) continue;
     }
 
@@ -531,6 +568,8 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     cw.set(country, (cw.get(country) ?? 0) + Math.max(1, weight));
   };
 
+  const excludedStaffDesktopKeys = new Set<string>();
+
   for (const row of input.desktopDailyRows) {
     const day = (row.day || "").slice(0, 10);
     const ipPrefix = normalizeIpPrefix(row.client_ip);
@@ -538,6 +577,14 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
 
     const cat = row.category === "gizlet_macos" ? "gizlet_macos" : "gizlet_windows";
     const sig = `${cat}|${(row.arch ?? "").trim()}|${(row.client_version ?? "").trim()}`;
+    const staffAttributedDesktop =
+      !isHighFanoutIpDay(day, ipPrefix) &&
+      (pg.staffIpPrefixes.has(ipPrefix) || staffHandheldIpDayCounts.has(`${day}|${ipPrefix}`));
+    if (staffAttributedDesktop) {
+      excludedStaffDesktopKeys.add(`${ipPrefix}|${cat}`);
+      if (excludeStaff) continue;
+    }
+
     const country = (row.country ?? "").trim().toUpperCase();
     const reqs = Math.max(0, row.requests);
 
@@ -743,12 +790,25 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   };
 
   // Only fold global PG desktop sessions when viewing all sites (PG sessions are not tagged by mirror host)
+  const activeDesktopUsersFiltered = new Set<string>();
+  const retainedDesktopUsersFiltered = new Set<string>();
+  if (!siteScoped) {
+    for (const uid of pg.window.activeDesktopUserIds) {
+      if (!excludeStaff || !pg.staffUserIds.has(uid)) activeDesktopUsersFiltered.add(uid);
+    }
+    for (const uid of pg.window.retainedDesktopUserIds) {
+      if (!excludeStaff || !pg.staffUserIds.has(uid)) retainedDesktopUsersFiltered.add(uid);
+    }
+  }
+  const signedInDesktopUsers = activeDesktopUsersFiltered.size;
   const signedInDesktopSessions = siteScoped ? 0 : pg.window.activeDesktopSessions;
+
+  // Household estimate uses user/household units (`signedInDesktopUsers`), not session counts
   const overallDesktopHouseholds = calibratePlatform(
     desktopAllIps,
     desktopIpCountryWeights,
     desktopDailyIps,
-    signedInDesktopSessions,
+    signedInDesktopUsers,
   );
   const winDesktop = calibratePlatform(desktopWinIps, desktopWinIpCountries, desktopWinDailyIps, 0);
   const macDesktop = calibratePlatform(desktopMacIps, desktopMacIpCountries, desktopMacDailyIps, 0);
@@ -756,16 +816,17 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   const desktopWinEst = winDesktop.est;
   const desktopMacEst = macDesktop.est;
   // A household IP running both Windows and macOS counts as 2 devices, while household estimate stays 1
-  const desktopEstDevices = Math.max(overallDesktopHouseholds.est, desktopWinEst + desktopMacEst);
+  const desktopEstDevices = Math.max(signedInDesktopSessions, overallDesktopHouseholds.est, desktopWinEst + desktopMacEst);
   const desktopPeakDailyIps = overallDesktopHouseholds.peakDaily;
 
   const crossPlatformOverlapRate = cleanDesktopIpDays > 0 ? overlappingDesktopIpDays / cleanDesktopIpDays : 0;
-  const desktopAnonHouseholdsEst = Math.max(0, overallDesktopHouseholds.est - signedInDesktopSessions);
+  // Subtract registered desktop households/users (same unit) from household estimates; sessions only from device upper bound
+  const desktopAnonHouseholdsEst = Math.max(0, overallDesktopHouseholds.est - signedInDesktopUsers);
   const desktopAnonDevicesEst = Math.max(0, desktopEstDevices - signedInDesktopSessions);
   const desktopAnonOnlyUsers = Math.max(0, Math.round(desktopAnonHouseholdsEst * (1 - crossPlatformOverlapRate)));
   const desktopAnonPeakOnly = Math.max(
     0,
-    Math.round(Math.max(0, desktopPeakDailyIps - signedInDesktopSessions) * (1 - crossPlatformOverlapRate)),
+    Math.round(Math.max(0, desktopPeakDailyIps - signedInDesktopUsers) * (1 - crossPlatformOverlapRate)),
   );
 
   // 8. Unified registered vs unregistered product user counts & 3-point prediction interval
@@ -774,8 +835,8 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     for (const uid of pg.window.activeOsUserIds) {
       if (!excludeStaff || !pg.staffUserIds.has(uid)) exactRegisteredClientUserIds.add(uid);
     }
-    for (const uid of pg.window.activeDesktopUserIds) {
-      if (!excludeStaff || !pg.staffUserIds.has(uid)) exactRegisteredClientUserIds.add(uid);
+    for (const uid of activeDesktopUsersFiltered) {
+      exactRegisteredClientUserIds.add(uid);
     }
   }
 
@@ -794,10 +855,12 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     registeredClientUsers + anonHandheldRawDevices + desktopAnonDevicesEst,
   );
 
+  // Require real multi-day evidence for desktop retention on 7d-90d (never count a 1-day desktop sign-in as retained)
   const retainedRegisteredSet = new Set<string>(registeredRetainedUserIds);
   if (!siteScoped) {
-    for (const uid of pg.window.activeDesktopUserIds) {
-      if (!excludeStaff || !pg.staffUserIds.has(uid)) retainedRegisteredSet.add(uid);
+    const desktopRetainedSource = multiDaySupported ? retainedDesktopUsersFiltered : activeDesktopUsersFiltered;
+    for (const uid of desktopRetainedSource) {
+      retainedRegisteredSet.add(uid);
     }
   }
   const retainedRegisteredUsers = Math.min(registeredClientUsers, retainedRegisteredSet.size + signedInUnlinkedRetained);
@@ -892,7 +955,7 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     registeredClientUsers > 0 ? round2(Math.max(registeredClientUsers, signedInDevicesObserved) / registeredClientUsers) : 0;
 
   const excludedStaffUsersTotal = excludeStaff ? pg.allTime.staffUsers : 0;
-  const excludedStaffDevicesTotal = excludeStaff ? excludedStaffDeviceKeys.size : 0;
+  const excludedStaffDevicesTotal = excludeStaff ? excludedStaffDeviceKeys.size + excludedStaffDesktopKeys.size : 0;
 
   return {
     configured,
@@ -1030,7 +1093,8 @@ async function queryPgFunnelSnapshot(
   const excludeIds = excludeStaff ? [...staffUserIds] : [];
   const windowStartIso = new Date(Date.now() - hours * 3600 * 1000).toISOString();
 
-  const [deviceLinksRes, activeSessionsRes, countsRes] = await Promise.all([
+  const staffIdArray = [...staffUserIds];
+  const [deviceLinksRes, activeSessionsRes, staffIpsRes, countsRes] = await Promise.all([
     pool
       .query<{ device_id: string; user_id: string }>(
         `SELECT DISTINCT ON (device_id) device_id, user_id
@@ -1050,10 +1114,19 @@ async function queryPgFunnelSnapshot(
         return { rows: [] as { device_id: string; user_id: string }[] };
       }),
     pool
-      .query<{ user_id: string; client_id: string | null; distinct_devices: number }>(
+      .query<{
+        user_id: string;
+        client_id: string | null;
+        distinct_devices: number;
+        multi_day_retained: boolean;
+      }>(
         `SELECT "userId" AS user_id,
                 "clientId" AS client_id,
-                count(DISTINCT COALESCE(NULLIF("deviceId", ''), id))::int AS distinct_devices
+                count(DISTINCT COALESCE(NULLIF("deviceId", ''), id))::int AS distinct_devices,
+                (
+                  bool_or(date_trunc('day', "updatedAt" AT TIME ZONE 'UTC') > date_trunc('day', "createdAt" AT TIME ZONE 'UTC'))
+                  OR count(DISTINCT date_trunc('day', "updatedAt" AT TIME ZONE 'UTC')) >= 2
+                ) AS multi_day_retained
            FROM "session"
           WHERE "updatedAt" >= $1::timestamptz
             AND NOT ("userId" = ANY($2::text[]))
@@ -1062,8 +1135,31 @@ async function queryPgFunnelSnapshot(
       )
       .catch((err) => {
         console.error("Failed to query PG active sessions", err);
-        return { rows: [] as { user_id: string; client_id: string | null; distinct_devices: number }[] };
+        return {
+          rows: [] as {
+            user_id: string;
+            client_id: string | null;
+            distinct_devices: number;
+            multi_day_retained: boolean;
+          }[],
+        };
       }),
+    staffIdArray.length > 0
+      ? pool
+          .query<{ ip_address: string }>(
+            `SELECT DISTINCT "ipAddress" AS ip_address
+               FROM "session"
+              WHERE "userId" = ANY($1::text[])
+                AND "updatedAt" >= $2::timestamptz
+                AND "ipAddress" IS NOT NULL
+                AND "ipAddress" <> ''`,
+            [staffIdArray, windowStartIso],
+          )
+          .catch((err) => {
+            console.error("Failed to query PG staff session IPs", err);
+            return { rows: [] as { ip_address: string }[] };
+          })
+      : Promise.resolve({ rows: [] as { ip_address: string }[] }),
     pool
       .query<{
         registered_users: number;
@@ -1142,8 +1238,15 @@ async function queryPgFunnelSnapshot(
     if (row.device_id && row.user_id) deviceToUser.set(row.device_id, row.user_id);
   }
 
+  const staffIpPrefixes = new Set<string>();
+  for (const row of staffIpsRes.rows) {
+    const norm = normalizeIpPrefix(row.ip_address);
+    if (norm) staffIpPrefixes.add(norm);
+  }
+
   const activeOsUserIds = new Set<string>();
   const activeDesktopUserIds = new Set<string>();
+  const retainedDesktopUserIds = new Set<string>();
   const activeAnyUserIds = new Set<string>();
   let activeOsDeviceCount = 0;
   let activeDesktopSessions = 0;
@@ -1155,6 +1258,7 @@ async function queryPgFunnelSnapshot(
       activeOsDeviceCount += Number(row.distinct_devices ?? 0);
     } else if (row.client_id === "gizlet-desktop") {
       activeDesktopUserIds.add(row.user_id);
+      if (row.multi_day_retained) retainedDesktopUserIds.add(row.user_id);
       activeDesktopSessions += Number(row.distinct_devices ?? 0);
     }
   }
@@ -1162,11 +1266,13 @@ async function queryPgFunnelSnapshot(
   const c = countsRes.rows[0];
   return {
     staffUserIds,
+    staffIpPrefixes,
     deviceToUser,
     window: {
       activeOsUserIds,
       activeOsDeviceCount,
       activeDesktopUserIds,
+      retainedDesktopUserIds,
       activeDesktopSessions,
       activeAnySessionUsers: activeAnyUserIds.size,
       newUsers: Number(c?.new_users ?? 0),

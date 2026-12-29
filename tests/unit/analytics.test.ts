@@ -83,11 +83,13 @@ test("normalizeIpPrefix preserves IPv4, unwraps ::ffff:, and masks IPv6 to /56",
 function emptyPgSnapshot(): PgFunnelSnapshot {
   return {
     staffUserIds: new Set(),
+    staffIpPrefixes: new Set(),
     deviceToUser: new Map(),
     window: {
       activeOsUserIds: new Set(),
       activeOsDeviceCount: 0,
       activeDesktopUserIds: new Set(),
+      retainedDesktopUserIds: new Set(),
       activeDesktopSessions: 0,
       activeAnySessionUsers: 0,
       newUsers: 0,
@@ -145,6 +147,7 @@ test("computeFunnelsModel deduplicates staff, household IP pairs, signed-in abso
     activeOsUserIds: new Set(["u_reg_1"]),
     activeOsDeviceCount: 1,
     activeDesktopUserIds: new Set(),
+    retainedDesktopUserIds: new Set(),
     activeDesktopSessions: 0,
     activeAnySessionUsers: 2,
     newUsers: 1,
@@ -292,6 +295,92 @@ test("computeFunnelsModel deduplicates staff, household IP pairs, signed-in abso
   assert.equal(unlinkedAuthed.parameters.avg_devices_per_signed_in_user, 1);
 });
 
+test("computeFunnelsModel subtracts registered desktop households (not sessions), requires multi-day evidence for desktop retention, and excludes staff desktop IPs", () => {
+  const pg = emptyPgSnapshot();
+  pg.staffUserIds = new Set(["u_staff"]);
+  pg.staffIpPrefixes = new Set(["203.0.113.50"]);
+  pg.deviceToUser = new Map([["dev_staff_os", "u_staff"]]);
+  pg.window = {
+    activeOsUserIds: new Set(),
+    activeOsDeviceCount: 0,
+    // 1 registered user with TWO desktop sessions on 1 IP, active on only 1 UTC day (NOT retained!)
+    activeDesktopUserIds: new Set(["u_desk_1"]),
+    retainedDesktopUserIds: new Set(),
+    activeDesktopSessions: 2,
+    activeAnySessionUsers: 1,
+    newUsers: 0,
+    engagedUsers: 0,
+  };
+  pg.allTime.staffUsers = 1;
+
+  const res = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [
+      { category: "gizlet_windows", requests: 30, unique_ips: 3 },
+      { category: "gizlet_macos", requests: 10, unique_ips: 1 },
+    ],
+    totalIps: 3,
+    realIps: 3,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [
+      // Staff handheld on residential IP 198.51.100.99
+      { day: "2026-12-16 00:00:00", device_id: "dev_staff_os", client_ip: "198.51.100.99", country: "CN", device_model: "R36S", requests: 10, store_requests: 5, install_requests: 0, authed_requests: 10 },
+    ],
+    desktopDailyRows: [
+      // Registered user's two desktop clients sharing one IP (1 household, 2 sessions)
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "192.0.2.10", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 5 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "192.0.2.10", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 8, authed_requests: 5 },
+      // One genuine unregistered desktop user on another IP
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "192.0.2.20", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 0 },
+      // Staff desktop matched via PG session ipAddress -> MUST be excluded, NOT counted as anonymous!
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "203.0.113.50", country: "CN", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      // Staff desktop sharing clean home IP with staff handheld -> MUST also be excluded!
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.99", country: "CN", arch: "arm64", client_version: "0.5.0", requests: 8, app_requests: 6, authed_requests: 8 },
+    ],
+    pg,
+  });
+
+  // 2 remaining non-staff desktop households (192.0.2.10 + 192.0.2.20) minus 1 registered user = 1 anon desktop user
+  assert.equal(res.install_funnel.unique_users_estimate.registered_client_users, 1);
+  assert.equal(res.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 1);
+  assert.equal(res.install_funnel.unique_users_estimate.recommended, 2);
+
+  // Single-day desktop sign-in MUST NOT count as retained on 7d window
+  assert.equal(res.user_funnel.stages.retained_registered_users, 0);
+  assert.equal(res.user_funnel.stages.retained_product_users, 0);
+
+  // Staff handheld + 2 attributable staff desktops were excluded
+  assert.equal(res.user_funnel.purity.excluded_staff_devices, 3);
+
+  // When desktop user HAS multi-day evidence, they DO count as retained
+  pg.window.retainedDesktopUserIds = new Set(["u_desk_1"]);
+  const retainedRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 2,
+    realIps: 2,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [],
+    pg,
+  });
+  assert.equal(retainedRes.user_funnel.stages.retained_registered_users, 1);
+});
+
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {
   const db = await PGlite.create(undefined, { extensions: { pg_trgm } });
   const server = await servePGlite(db, 0);
@@ -309,11 +398,11 @@ test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", 
     );
     await pool.query(`INSERT INTO "staffRole" ("userId", role) VALUES ('u_staff_1', 'admin')`);
     await pool.query(
-      `INSERT INTO "session" (id, "expiresAt", token, "createdAt", "updatedAt", "userId", "clientId", "deviceId")
+      `INSERT INTO "session" (id, "expiresAt", token, "createdAt", "updatedAt", "ipAddress", "userId", "clientId", "deviceId")
        VALUES
-         ('s_1', now() + interval '7 days', 'tok_1', now(), now(), 'u_real_1', 'gizlet-os', 'dev_real_00000001'),
-         ('s_2', now() + interval '7 days', 'tok_2', now(), now(), 'u_real_1', 'gizlet-desktop', NULL),
-         ('s_3', now() + interval '7 days', 'tok_3', now(), now(), 'u_staff_1', 'gizlet-os', 'dev_staff_0000001')`,
+         ('s_1', now() + interval '7 days', 'tok_1', now(), now(), '113.87.1.1', 'u_real_1', 'gizlet-os', 'dev_real_00000001'),
+         ('s_2', now() + interval '7 days', 'tok_2', now() - interval '3 days', now(), '113.87.1.1', 'u_real_1', 'gizlet-desktop', NULL),
+         ('s_3', now() + interval '7 days', 'tok_3', now(), now(), '203.0.113.88', 'u_staff_1', 'gizlet-os', 'dev_staff_0000001')`,
     );
     await pool.query(
       `INSERT INTO fame_devices (device_id, user_id, linked_at) VALUES ('dev_real_00000001', 'u_real_1', now())`,
