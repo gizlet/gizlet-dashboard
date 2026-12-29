@@ -1,9 +1,11 @@
 import * as React from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Search, X } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { AnalyticsFunnelsTab } from "@/components/AnalyticsFunnelsTab";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -120,12 +122,30 @@ function formatBucket(bucket: string, range: AnalyticsRange): string {
   return bucket.slice(5, 10);
 }
 
+type AnalyticsTab = "funnels" | "activity" | "agents" | "geo" | "routes";
+const VALID_TABS = new Set<AnalyticsTab>(["funnels", "activity", "agents", "geo", "routes"]);
+
 export function AnalyticsPage() {
   const { t, tEnum } = useI18n();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [range, setRange] = React.useState<AnalyticsRange>("7d");
   const [site, setSite] = React.useState<string>("all");
   const [includeProbes, setIncludeProbes] = React.useState(false);
-  const [tab, setTab] = React.useState<"activity" | "agents" | "geo" | "routes">("activity");
+  const [refreshTick, setRefreshTick] = React.useState(0);
+
+  const rawTab = searchParams.get("tab") as AnalyticsTab | null;
+  const tab: AnalyticsTab = rawTab && VALID_TABS.has(rawTab) ? rawTab : "funnels";
+  const setTab = (next: AnalyticsTab) => {
+    setSearchParams(
+      (prev) => {
+        const copy = new URLSearchParams(prev);
+        if (next === "funnels") copy.delete("tab");
+        else copy.set("tab", next);
+        return copy;
+      },
+      { replace: true },
+    );
+  };
 
   // Sub-filters
   const [countryFilter, setCountryFilter] = React.useState<string>("");
@@ -177,6 +197,7 @@ export function AnalyticsPage() {
 
   const refetchActive = () => {
     void summaryQuery.refetch();
+    if (tab === "funnels") setRefreshTick((n) => n + 1);
     if (tab === "agents") void agentsQuery.refetch();
     if (tab === "geo") void geoQuery.refetch();
     if (tab === "routes") void routesQuery.refetch();
@@ -337,13 +358,19 @@ export function AnalyticsPage() {
       </div>
 
       {/* Main Analytics Tabs */}
-      <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} className="flex flex-col gap-4">
+      <Tabs value={tab} onValueChange={(v) => setTab(v as AnalyticsTab)} className="flex flex-col gap-4">
         <TabsList className="w-fit flex-wrap">
+          <TabsTrigger value="funnels">{t("analytics.tab.funnels")}</TabsTrigger>
           <TabsTrigger value="activity">{t("analytics.tab.activity")}</TabsTrigger>
           <TabsTrigger value="agents">{t("analytics.tab.agents")}</TabsTrigger>
           <TabsTrigger value="geo">{t("analytics.tab.geo")}</TabsTrigger>
           <TabsTrigger value="routes">{t("analytics.tab.routes")}</TabsTrigger>
         </TabsList>
+
+        {/* Tab 0: Install & User Funnels */}
+        <TabsContent value="funnels" className="flex flex-col gap-4">
+          <AnalyticsFunnelsTab range={range} site={site} refreshSignal={refreshTick} />
+        </TabsContent>
 
         {/* Tab 1: Activity & Sites */}
         <TabsContent value="activity" className="flex flex-col gap-4">

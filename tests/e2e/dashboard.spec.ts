@@ -526,4 +526,59 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.getByRole("switch", { name: "Toggle Awesome for NES Installer" }).first().click();
     await expect(page.getByText("No gizlets are currently marked Awesome.")).toBeVisible();
   });
+
+  test("admin inspects Install Estimation Funnel, Real/Unregistered User Funnel, and Model Parameters in EN & ZH-CN", async ({
+    page,
+    request,
+  }) => {
+    const res = await request.post("/api/v1/dev/user", {
+      data: { id: "e2e_analytics_admin", name: "Ana Analytics", email: "ana@e2e.test", roles: ["admin"] },
+    });
+    expect(res.ok()).toBeTruthy();
+    const body = (await res.json()) as { cookie: string };
+    const [name, value] = body.cookie.split("=", 2);
+    const origin = process.env.DASHBOARD_E2E_URL ?? "http://127.0.0.1:8789";
+    await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
+
+    await page.goto("/analytics");
+    await expect(page.getByRole("tab", { name: "Installs & User Funnels" })).toHaveAttribute("data-state", "active");
+    await expect(page.getByText("Zero client telemetry · Server-side passive model")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Install Estimation Funnel" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Real & Unregistered User Funnel" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Estimation Model Parameters" })).toBeVisible();
+    await expect(page.getByText("Dynamic IP Drift Factor (k)")).toBeVisible();
+    await expect(page.getByText("Unregistered Product User Share")).toBeVisible();
+    await expect(page.getByText("Same-Day Low-Card IP Merge Rate")).toBeVisible();
+    await expect(page.getByText("Cross-Platform Same-Wi-Fi Overlap")).toBeVisible();
+
+    // Toggle exclude staff switch cleanly
+    const staffSwitch = page.getByRole("switch", { name: "Exclude staff/test" });
+    await expect(staffSwitch).toHaveAttribute("aria-checked", "true");
+    await staffSwitch.click();
+    await expect(staffSwitch).toHaveAttribute("aria-checked", "false");
+    await staffSwitch.click();
+    await expect(staffSwitch).toHaveAttribute("aria-checked", "true");
+
+    // Switch to Chinese and verify localized funnel headings & parameters
+    await page.getByRole("button", { name: "中文", exact: true }).click();
+    await expect(page.getByRole("tab", { name: "装机与用户漏斗" })).toHaveAttribute("data-state", "active");
+    await expect(page.getByRole("heading", { name: "装机量预测漏斗" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "真实用户漏斗（含未注册与注册转化）" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "装机与用户预测核心校准参数" })).toBeVisible();
+    await expect(page.getByText("零客户端遥测 · 服务端被动估算")).toBeVisible();
+
+    // Verify URL sync when switching tabs
+    await page.getByRole("tab", { name: "活跃度与来源" }).click();
+    await expect(page).toHaveURL(/\/analytics\?tab=activity$/);
+    await page.getByRole("tab", { name: "装机与用户漏斗" }).click();
+    await expect(page).toHaveURL(/\/analytics$/);
+
+    // Zero horizontal overflow on desktop & mobile
+    for (const width of [1360, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.waitForTimeout(100);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth);
+      expect(overflow).toBe(false);
+    }
+  });
 });

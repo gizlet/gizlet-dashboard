@@ -28,6 +28,43 @@ const server = createServer((req, res) => {
       let data = [];
       if (sql.includes("AS latency_weighted") && sql.includes("AS mirror_requests")) {
         data = [{ requests: 120, unique_ips: 25, ai_requests: 10, error_requests: 2, mirror_requests: 70, latency_weighted: 4800 }];
+      } else if (sql.includes("AS store_requests") && sql.includes("AS install_requests")) {
+        data = [
+          // Signed-in / linked handheld active across 2 days & 2 IPs (CN)
+          { day: "2026-12-15 00:00:00", device_id: "dev_linked_00000001", client_ip: "113.87.1.10", country: "CN", device_model: "R36MAX2 1024x768", requests: 20, store_requests: 12, install_requests: 2, authed_requests: 10 },
+          { day: "2026-12-16 00:00:00", device_id: "dev_linked_00000001", client_ip: "113.87.1.11", country: "CN", device_model: "R36MAX2 1024x768", requests: 18, store_requests: 10, install_requests: 1, authed_requests: 9 },
+          // Unregistered handheld #1 active across 2 days (CN) + same-day household pair with #2 on 12-16
+          { day: "2026-12-15 00:00:00", device_id: "dev_anon_000000001", client_ip: "120.24.2.5", country: "CN", device_model: "R36S", requests: 15, store_requests: 8, install_requests: 1, authed_requests: 0 },
+          { day: "2026-12-16 00:00:00", device_id: "dev_anon_000000001", client_ip: "120.24.2.6", country: "CN", device_model: "R36S", requests: 12, store_requests: 6, install_requests: 0, authed_requests: 0 },
+          { day: "2026-12-16 00:00:00", device_id: "dev_anon_000000002", client_ip: "120.24.2.6", country: "CN", device_model: "R36S", requests: 6, store_requests: 4, install_requests: 0, authed_requests: 0 },
+          // Unregistered overseas handheld on IPv6 (same /56 across 2 privacy suffixes)
+          { day: "2026-12-15 00:00:00", device_id: "dev_anon_000000003", client_ip: "2606:4700:1234:5601::a1", country: "US", device_model: "R36MAX2 1024x768", requests: 10, store_requests: 5, install_requests: 1, authed_requests: 0 },
+          { day: "2026-12-16 00:00:00", device_id: "dev_anon_000000003", client_ip: "2606:4700:1234:56ff::b2", country: "US", device_model: "R36MAX2 1024x768", requests: 9, store_requests: 4, install_requests: 0, authed_requests: 0 },
+        ];
+      } else if (sql.includes("AS app_requests") && sql.includes("blob7 AS arch")) {
+        data = [
+          // Desktop sharing residential IP with dev_anon_000000001 on 12-16 (cross-platform overlap)
+          { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "120.24.2.6", country: "CN", arch: "x86_64-pc-windows-msvc", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 0 },
+          // Standalone macOS desktop (non-overlapping)
+          { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.22", country: "US", arch: "aarch64-apple-darwin", client_version: "0.5.0", requests: 8, app_requests: 6, authed_requests: 0 },
+        ];
+      } else if (sql.includes("AS total_ips")) {
+        data = [{ total_ips: 34 }];
+      } else if (sql.includes("AS real_ips")) {
+        data = [{ real_ips: 25 }];
+      } else if (sql.includes("AS non_real_ips")) {
+        data = [{ non_real_ips: 11 }];
+      } else if (sql.includes("AS direct_download_ips")) {
+        data = [{ direct_download_ips: 8 }];
+      } else if (sql.includes("blob2 = 'web.install'") && sql.includes("GROUP BY route_group")) {
+        data = [
+          { route_group: "web.install", unique_ips: 14, requests: 22 },
+          { route_group: "web.explore", unique_ips: 19, requests: 40 },
+          { route_group: "web.play", unique_ips: 6, requests: 10 },
+          { route_group: "dl.os", unique_ips: 5, requests: 6 },
+          { route_group: "dl.windows", unique_ips: 3, requests: 3 },
+          { route_group: "dl.macos", unique_ips: 2, requests: 2 },
+        ];
       } else if (sql.includes("AS active_handhelds") && sql.includes("GROUP BY bucket")) {
         data = [{ bucket: "2026-12-16 00:00:00", active_handhelds: 12 }];
       } else if (sql.includes("AS active_handhelds")) {
@@ -55,7 +92,15 @@ const server = createServer((req, res) => {
       } else if (sql.includes("GROUP BY category, name")) {
         data = [{ category: "gizlet_os", name: "GizletOS", requests: 80, unique_ips: 12 }];
       } else if (sql.includes("GROUP BY category")) {
-        data = [{ category: "gizlet_os", requests: 80, unique_ips: 12 }];
+        data = [
+          { category: "gizlet_os", requests: 80, unique_ips: 12 },
+          { category: "browser", requests: 22, unique_ips: 15 },
+          { category: "gizlet_windows", requests: 10, unique_ips: 6 },
+          { category: "gizlet_macos", requests: 8, unique_ips: 4 },
+          { category: "ai_agent", requests: 10, unique_ips: 4 },
+          { category: "search_bot", requests: 6, unique_ips: 5 },
+          { category: "probe", requests: 4, unique_ips: 2 },
+        ];
       } else if (sql.includes("blob9 AS client_ip")) {
         data = [{ client_ip: "113.87.1.1", country: "CN", region: "Guangdong", city: "Shenzhen", site: "gizlet.cc", agent_category: "gizlet_os", agent_name: "GizletOS", requests: 14, errors: 0 }];
       } else if (sql.includes("GROUP BY country, region, city")) {
