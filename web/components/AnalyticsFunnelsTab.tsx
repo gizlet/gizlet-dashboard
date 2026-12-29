@@ -385,6 +385,25 @@ function VisualFunnelSvg({
   );
 }
 
+function FunnelDetailFooter({ stages, selectedIdx }: { stages: FunnelStage[]; selectedIdx: number }) {
+  return (
+    <div className="grid shrink-0 items-center rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+      {stages.map((stage, i) => (
+        <div
+          key={stage.id}
+          aria-hidden={i !== selectedIdx}
+          className={`col-start-1 row-start-1 transition-opacity duration-150 ${
+            i === selectedIdx ? "visible opacity-100" : "invisible pointer-events-none select-none opacity-0"
+          }`}
+        >
+          <span className="font-semibold text-foreground">{stage.title}：</span>
+          {stage.detail}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const NUM_BADGES = ["①", "②", "③", "④", "⑤"];
 const numBadge = (idx: number) => NUM_BADGES[idx] ?? `${idx + 1}.`;
 
@@ -1043,7 +1062,7 @@ export function AnalyticsFunnelsTab({
           )}
 
           <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-2">
-            <div className="my-auto overflow-hidden">
+            <div className="overflow-hidden">
               <VisualFunnelSvg
                 stages={osStages}
                 selectedIdx={osIdx}
@@ -1051,10 +1070,7 @@ export function AnalyticsFunnelsTab({
                 ariaLabel={t("analytics.funnels.os.title")}
               />
             </div>
-            <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              <span className="font-semibold text-foreground">{osStages[osIdx]!.title}：</span>
-              {osStages[osIdx]!.detail}
-            </div>
+            <FunnelDetailFooter stages={osStages} selectedIdx={osIdx} />
           </CardContent>
         </Card>
 
@@ -1081,7 +1097,7 @@ export function AnalyticsFunnelsTab({
           )}
 
           <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-2">
-            <div className="my-auto overflow-hidden">
+            <div className="overflow-hidden">
               <VisualFunnelSvg
                 stages={desktopStages}
                 selectedIdx={desktopIdx}
@@ -1089,10 +1105,7 @@ export function AnalyticsFunnelsTab({
                 ariaLabel={t("analytics.funnels.desktop.title")}
               />
             </div>
-            <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              <span className="font-semibold text-foreground">{desktopStages[desktopIdx]!.title}：</span>
-              {desktopStages[desktopIdx]!.detail}
-            </div>
+            <FunnelDetailFooter stages={desktopStages} selectedIdx={desktopIdx} />
           </CardContent>
         </Card>
       </div>
@@ -1125,7 +1138,7 @@ export function AnalyticsFunnelsTab({
           </div>
 
           <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-2">
-            <div className="my-auto overflow-hidden">
+            <div className="overflow-hidden">
               <VisualFunnelSvg
                 stages={userStages}
                 selectedIdx={userIdx}
@@ -1133,10 +1146,7 @@ export function AnalyticsFunnelsTab({
                 ariaLabel={t("analytics.funnels.user.title")}
               />
             </div>
-            <div className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-              <span className="font-semibold text-foreground">{userStages[userIdx]!.title}：</span>
-              {userStages[userIdx]!.detail}
-            </div>
+            <FunnelDetailFooter stages={userStages} selectedIdx={userIdx} />
           </CardContent>
         </Card>
 
