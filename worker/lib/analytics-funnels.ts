@@ -985,7 +985,6 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     return { ips, dailyIps };
   };
 
-  const allDesktopRetained = collectRetainedIps(desktopIpDays, desktopAppActiveIps);
   const winDesktopRetained = collectRetainedIps(desktopWinIpDays, desktopWinAppActiveIps);
   const macDesktopRetained = collectRetainedIps(desktopMacIpDays, desktopMacAppActiveIps);
 
@@ -1010,12 +1009,6 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
       s.add(ip);
     }
   }
-  const allDesktopRetainedEst = calibratePlatform(
-    allDesktopRetained.ips,
-    desktopIpCountryWeights,
-    allDesktopRetained.dailyIps,
-    0,
-  ).est;
   const winDesktopRetainedEst = calibratePlatform(
     winDesktopRetained.ips,
     desktopWinIpCountries,
@@ -1032,16 +1025,9 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     desktopEstDevices,
     Math.max(
       siteScoped ? 0 : multiDaySupported ? retainedDesktopUsersFiltered.size : activeDesktopUsersFiltered.size,
-      allDesktopRetainedEst,
       winDesktopRetainedEst + macDesktopRetainedEst,
     ),
   );
-  const allDesktopAppActiveEst = calibratePlatform(
-    desktopAppActiveIps,
-    desktopIpCountryWeights,
-    desktopAppActiveDailyIps,
-    0,
-  ).est;
   const winDesktopAppActiveEst = calibratePlatform(
     desktopWinAppActiveIps,
     desktopWinIpCountries,
@@ -1054,10 +1040,7 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     desktopMacAppActiveDailyIps,
     0,
   ).est;
-  const desktopAppActiveDevicesEst = Math.min(
-    desktopEstDevices,
-    Math.max(allDesktopAppActiveEst, winDesktopAppActiveEst + macDesktopAppActiveEst),
-  );
+  const desktopAppActiveDevicesEst = Math.min(desktopEstDevices, winDesktopAppActiveEst + macDesktopAppActiveEst);
   const desktopAnonRetainedHouseholds = calibratePlatform(
     anonDesktopRetainedIps,
     desktopIpCountryWeights,

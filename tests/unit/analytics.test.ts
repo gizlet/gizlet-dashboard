@@ -680,6 +680,31 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
   assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.retained_desktop_est, 2);
   assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.app_active_devices, 2);
   assert.equal(dualOsSameIpRes.install_funnel.engaged_installs.retained_devices, 2);
+
+  // Windows on day 1 + macOS on day 2 at the same IP -> 2 installs, 0 retained devices (never merge platforms)
+  const crossDayDiffPlatformRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-15 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.91", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 0 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.91", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 6, authed_requests: 0 },
+    ],
+    pg: emptyPgSnapshot(),
+  });
+  assert.equal(crossDayDiffPlatformRes.install_funnel.client_reach.desktop_est_devices, 2);
+  assert.equal(crossDayDiffPlatformRes.install_funnel.engaged_installs.retained_desktop_est, 0);
+  assert.equal(crossDayDiffPlatformRes.install_funnel.engaged_installs.retained_devices, 0);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {

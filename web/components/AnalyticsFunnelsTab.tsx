@@ -449,8 +449,6 @@ export function AnalyticsFunnelsTab({
   const retainedHandheldDisplay = engaged.multi_day_supported
     ? engaged.retained_handhelds
     : engaged.store_engaged_handhelds;
-  const appActiveDevices =
-    typeof engaged.app_active_devices === "number" ? engaged.app_active_devices : engaged.app_installing_handhelds;
   const appActiveDesktopEst = typeof engaged.app_active_desktop_est === "number" ? engaged.app_active_desktop_est : 0;
 
   const devicePerUser = est.recommended > 0 ? (totalDevices / est.recommended).toFixed(2) : "1.00";
@@ -495,12 +493,11 @@ export function AnalyticsFunnelsTab({
   const devStepOffset = showIntentInsideFunnel ? 1 : 0;
   const numBadge = (idx: number) => ["①", "②", "③", "④", "⑤"][idx] ?? `${idx + 1}.`;
 
-  // Stage 3 = Store/App active devices (Day-1 usage); Stage 4 = Multi-day retained (7d-90d) or App-installing handhelds (24h)
-  const stage3Devices = engaged.multi_day_supported
-    ? appActiveDevices
-    : engaged.store_engaged_handhelds + appActiveDesktopEst;
-  const stage3Os = engaged.multi_day_supported ? engaged.app_installing_handhelds : engaged.store_engaged_handhelds;
+  // Stage 3 = Store/App active devices consistently across all ranges (handhelds using Store/apps + app-active desktops)
+  // Stage 4 = Multi-day retained devices (7d-90d) or App-installing handhelds (24h)
+  const stage3Os = engaged.store_engaged_handhelds;
   const stage3Desk = appActiveDesktopEst;
+  const stage3Devices = stage3Os + stage3Desk;
 
   const stage4Devices = engaged.multi_day_supported ? retainedDevices : engaged.app_installing_handhelds;
   const stage4Os = engaged.multi_day_supported ? retainedHandheldDisplay : engaged.app_installing_handhelds;
