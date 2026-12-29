@@ -563,6 +563,55 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
   });
   assert.equal(fanoutRes.parameters.high_fanout_ip_days, 1);
   assert.equal(fanoutRes.install_funnel.unique_users_estimate.unregistered_handheld_users, LOW_CARDINALITY_IP_MAX_DEVICES);
+
+  // Two registered desktop users sharing one authenticated IP + one anonymous desktop user on another IP
+  const sharedDeskPg = emptyPgSnapshot();
+  sharedDeskPg.window = {
+    activeOsUserIds: new Set(),
+    activeOsDeviceCount: 0,
+    activeDesktopUserIds: new Set(["u_sh_1", "u_sh_2"]),
+    retainedDesktopUserIds: new Set(["u_sh_1"]),
+    activeDesktopSessions: 2,
+    activeAnySessionUsers: 2,
+    newUsers: 0,
+    engagedUsers: 3, // engaged users > active sessions -> registered_active_users includes them
+  };
+  const sharedDeskRes = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 2,
+    realIps: 2,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-15 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.70", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.70", country: "US", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      { day: "2026-12-15 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.71", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 6, authed_requests: 0 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.71", country: "US", arch: "arm64", client_version: "0.5.0", requests: 10, app_requests: 6, authed_requests: 0 },
+    ],
+    pg: sharedDeskPg,
+  });
+  // Anonymous desktop user on .71 must NOT be erased by two registered users sharing .70
+  assert.equal(sharedDeskRes.install_funnel.unique_users_estimate.registered_client_users, 2);
+  assert.equal(sharedDeskRes.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 1);
+  assert.equal(sharedDeskRes.install_funnel.unique_users_estimate.recommended, 3);
+  assert.ok(sharedDeskRes.install_funnel.unique_users_estimate.low <= sharedDeskRes.install_funnel.unique_users_estimate.recommended);
+  assert.ok(sharedDeskRes.install_funnel.unique_users_estimate.recommended <= sharedDeskRes.install_funnel.unique_users_estimate.high);
+  // Device-level retained & app-active totals stay bounded by total_est_devices
+  assert.equal(sharedDeskRes.install_funnel.engaged_installs.retained_desktop_est, 2);
+  assert.equal(sharedDeskRes.install_funnel.engaged_installs.retained_devices, 2);
+  assert.equal(sharedDeskRes.install_funnel.engaged_installs.app_active_desktop_est, 2);
+  assert.equal(sharedDeskRes.install_funnel.engaged_installs.app_active_devices, 2);
+  assert.ok(sharedDeskRes.install_funnel.engaged_installs.retained_devices <= sharedDeskRes.install_funnel.client_reach.total_est_devices);
+  // registered_active_users covers engaged_users_in_window when viewing all sites
+  assert.equal(sharedDeskRes.user_funnel.stages.registered_active_users, 3);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {
