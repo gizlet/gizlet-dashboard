@@ -14,6 +14,7 @@ import {
   queryAnalyticsRoutes,
   queryAnalyticsSummary,
 } from "../lib/analytics.ts";
+import { queryAnalyticsFunnels } from "../lib/analytics-funnels.ts";
 
 export const analyticsRoutes = new Hono<{ Bindings: Env }>();
 
@@ -34,6 +35,20 @@ function handleAnalyticsError(c: Parameters<typeof apiError>[0], err: unknown) {
   }
   return apiError(c, 502, "analytics_query_failed", "Failed to query Cloudflare Analytics Engine");
 }
+
+analyticsRoutes.get("/api/v1/analytics/funnels", (c) =>
+  withStaff(c, { role: "admin" }, async (_actor, pool) => {
+    try {
+      const range = parseRange(c.req.query("range"));
+      const site = parseSiteFilter(c.req.query("site"));
+      const excludeStaff = c.req.query("exclude_staff") !== "0";
+      const data = await queryAnalyticsFunnels(c.env, pool, { range, site, excludeStaff });
+      return c.json(data, 200, { "cache-control": "no-store" });
+    } catch (err) {
+      return handleAnalyticsError(c, err);
+    }
+  }),
+);
 
 analyticsRoutes.get("/api/v1/analytics/summary", (c) =>
   withStaff(c, { role: "admin" }, async () => {

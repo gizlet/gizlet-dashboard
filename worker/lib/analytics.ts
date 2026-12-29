@@ -13,6 +13,10 @@ const VALID_RANGES: Record<AnalyticsRange, { intervalSql: string; bucketSql: str
   "90d": { intervalSql: "INTERVAL '90' DAY", bucketSql: "toStartOfInterval(timestamp, INTERVAL '1' DAY)", hours: 90 * 24 },
 };
 
+export function rangeSpec(range: AnalyticsRange): { intervalSql: string; bucketSql: string; hours: number } {
+  return VALID_RANGES[range];
+}
+
 export const AGENT_CATEGORIES = [
   "gizlet_os",
   "gizlet_macos",
@@ -69,7 +73,7 @@ export function escapeSqlString(s: string): string {
   return s.replace(/\\/g, "\\\\").replace(/'/g, "''");
 }
 
-function sqlLiteral(s: string): string {
+export function sqlLiteral(s: string): string {
   return `'${escapeSqlString(s)}'`;
 }
 

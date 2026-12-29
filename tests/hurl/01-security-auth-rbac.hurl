@@ -976,6 +976,38 @@ HTTP 403
 [Asserts]
 jsonpath "$.error.code" == "not_admin"
 
+GET {{base}}/api/v1/analytics/funnels
+Cookie: {{curator_cookie}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_admin"
+
+GET {{base}}/api/v1/analytics/funnels
+Cookie: {{editor_cookie}}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "not_admin"
+
+# Admin can query install & real/unregistered user funnels
+GET {{base}}/api/v1/analytics/funnels?range=7d&site=all&exclude_staff=1
+Cookie: {{admin_cookie}}
+HTTP 200
+[Asserts]
+header "Cache-Control" == "no-store"
+jsonpath "$.configured" == true
+jsonpath "$.exclude_staff" == true
+jsonpath "$.install_funnel.intent.install_page_ips" == 14
+jsonpath "$.install_funnel.intent.direct_download_ips" == 8
+jsonpath "$.install_funnel.client_reach.handheld_devices" == 4
+jsonpath "$.install_funnel.unique_users_estimate.recommended" >= 1
+jsonpath "$.install_funnel.unique_users_estimate.low" <= 10
+jsonpath "$.user_funnel.purity.real_ips" == 25
+jsonpath "$.user_funnel.purity.total_ips" == 34
+jsonpath "$.user_funnel.stages.unregistered_product_users" >= 1
+jsonpath "$.parameters.ip_drift.overall" >= 1
+jsonpath "$.parameters.low_cardinality_ip_max" == 5
+jsonpath "$.daily_trend" count >= 2
+
 # Admin can query summary, agents, geo (with IP drill-down), routes, and overview HTTP summary
 GET {{base}}/api/v1/analytics/summary?range=7d&site=all
 Cookie: {{admin_cookie}}

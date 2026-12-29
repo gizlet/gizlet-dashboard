@@ -64,7 +64,7 @@ const NAV_GROUPS: { labelKey: I18nKey; items: NavItem[] }[] = [
     items: [
       { to: "/handhelds", labelKey: "nav.handhelds", keywords: "handhelds ports links 掌机 短链", icon: Gamepad2, visible: (s) => s.abilities.handhelds },
       { to: "/users", labelKey: "nav.users", keywords: "users staff fame roles 用户 角色 声望", icon: Users, visible: (s) => s.abilities.users },
-      { to: "/analytics", labelKey: "nav.analytics", keywords: "analytics traffic activity ip geo region agent 流量 活跃 地域 机型", icon: BarChart3, visible: (s) => s.abilities.analytics },
+      { to: "/analytics", labelKey: "nav.analytics", keywords: "analytics traffic activity ip geo region agent installs funnel users unregistered bots 流量 活跃 地域 机型 装机量 漏斗 真实用户 未注册 匿名", icon: BarChart3, visible: (s) => s.abilities.analytics },
       { to: "/ops", labelKey: "nav.ops", keywords: "ops health audit log 健康 审计 日志", icon: Activity, visible: () => true },
     ],
   },
