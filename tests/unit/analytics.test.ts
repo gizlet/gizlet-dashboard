@@ -424,6 +424,57 @@ test("computeFunnelsModel subtracts registered desktop households (not sessions)
   assert.equal(crossRes.parameters.cross_platform_overlap_pct, 0);
   assert.equal(crossRes.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 2);
   assert.equal(crossRes.install_funnel.unique_users_estimate.recommended, 4);
+
+  // Site-filtered authenticated desktop traffic classifies as registered (0% unregistered), not anonymous
+  const siteAuthedDesk = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "gizlet.cc",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-15 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.30", country: "CN", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_windows", client_ip: "198.51.100.30", country: "CN", arch: "x86_64", client_version: "0.11.2", requests: 10, app_requests: 8, authed_requests: 10 },
+    ],
+    pg: emptyPgSnapshot(),
+  });
+  assert.equal(siteAuthedDesk.install_funnel.unique_users_estimate.registered_client_users, 1);
+  assert.equal(siteAuthedDesk.install_funnel.unique_users_estimate.unregistered_desktop_only_users, 0);
+  assert.equal(siteAuthedDesk.user_funnel.stages.unregistered_share_pct, 0);
+  assert.equal(siteAuthedDesk.user_funnel.stages.retained_registered_users, 1);
+
+  // Anonymous desktop user active across 2 distinct days counts as retained unregistered product user
+  const anonDeskRetained = computeFunnelsModel({
+    configured: true,
+    emptyDataset: false,
+    truncated: false,
+    range: "7d",
+    site: "all",
+    excludeStaff: true,
+    categoryRows: [],
+    totalIps: 1,
+    realIps: 1,
+    nonRealIps: 0,
+    directDownloadIps: 0,
+    intentRows: [],
+    handheldDailyRows: [],
+    desktopDailyRows: [
+      { day: "2026-12-15 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.44", country: "US", arch: "arm64", client_version: "0.5.0", requests: 8, app_requests: 6, authed_requests: 0 },
+      { day: "2026-12-16 00:00:00", category: "gizlet_macos", client_ip: "198.51.100.44", country: "US", arch: "arm64", client_version: "0.5.0", requests: 8, app_requests: 6, authed_requests: 0 },
+    ],
+    pg: emptyPgSnapshot(),
+  });
+  assert.equal(anonDeskRetained.user_funnel.stages.unregistered_product_users, 1);
+  assert.equal(anonDeskRetained.user_funnel.stages.retained_unregistered_users, 1);
+  assert.equal(anonDeskRetained.user_funnel.stages.retained_product_users, 1);
 });
 
 test("queryAnalyticsFunnels executes PG queries cleanly against PGlite schema", async () => {

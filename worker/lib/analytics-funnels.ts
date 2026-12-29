@@ -556,11 +556,15 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
 
   // 4. Desktop daily aggregation (IPv4 /32 & IPv6 /56 normalized)
   const desktopAllIps = new Set<string>();
+  const desktopAuthedIps = new Set<string>();
+  const desktopAppActiveIps = new Set<string>();
+  const desktopIpDays = new Map<string, Set<string>>();
   const desktopWinIps = new Set<string>();
   const desktopMacIps = new Set<string>();
   const desktopSigs = new Set<string>();
   const desktopIpCountryWeights = new Map<string, Map<string, number>>();
   const desktopDailyIps = new Map<string, Set<string>>();
+  const desktopAuthedDailyIps = new Map<string, Set<string>>();
   const desktopWinDailyIps = new Map<string, Set<string>>();
   const desktopMacDailyIps = new Map<string, Set<string>>();
   const desktopWinIpCountries = new Map<string, Map<string, number>>();
@@ -599,6 +603,23 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
     desktopAllIps.add(ipPrefix);
     desktopSigs.add(`${ipPrefix}|${sig}`);
     recordCountryWeight(desktopIpCountryWeights, ipPrefix, country, reqs);
+
+    let ipDays = desktopIpDays.get(ipPrefix);
+    if (!ipDays) {
+      ipDays = new Set();
+      desktopIpDays.set(ipPrefix, ipDays);
+    }
+    ipDays.add(day);
+    if (row.app_requests > 0) desktopAppActiveIps.add(ipPrefix);
+    if (row.authed_requests > 0) {
+      desktopAuthedIps.add(ipPrefix);
+      let ad = desktopAuthedDailyIps.get(day);
+      if (!ad) {
+        ad = new Set();
+        desktopAuthedDailyIps.set(day, ad);
+      }
+      ad.add(ipPrefix);
+    }
 
     let daySet = desktopDailyIps.get(day);
     if (!daySet) {
@@ -815,12 +836,20 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   const signedInDesktopUsers = activeDesktopUsersFiltered.size;
   const signedInDesktopSessions = siteScoped ? 0 : pg.window.activeDesktopSessions;
 
-  // Household estimate uses user/household units (`signedInDesktopUsers`), not session counts
+  // Under single-site filters PG sessions are global and omitted, so use HTTP auth evidence
+  // on desktop rows to classify authenticated desktop households as registered rather than anonymous.
+  const siteScopedAuthedDesktop = siteScoped
+    ? calibratePlatform(desktopAuthedIps, desktopIpCountryWeights, desktopAuthedDailyIps, 0)
+    : { est: 0, peakDaily: 0 };
+  const effectiveSignedInDesktopUsers = siteScoped ? siteScopedAuthedDesktop.est : signedInDesktopUsers;
+  const effectiveSignedInDesktopSessions = siteScoped ? siteScopedAuthedDesktop.est : signedInDesktopSessions;
+
+  // Household estimate uses user/household units (`effectiveSignedInDesktopUsers`), not session counts
   const overallDesktopHouseholds = calibratePlatform(
     desktopAllIps,
     desktopIpCountryWeights,
     desktopDailyIps,
-    signedInDesktopUsers,
+    effectiveSignedInDesktopUsers,
   );
   const winDesktop = calibratePlatform(desktopWinIps, desktopWinIpCountries, desktopWinDailyIps, 0);
   const macDesktop = calibratePlatform(desktopMacIps, desktopMacIpCountries, desktopMacDailyIps, 0);
@@ -828,17 +857,49 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   const desktopWinEst = winDesktop.est;
   const desktopMacEst = macDesktop.est;
   // A household IP running both Windows and macOS counts as 2 devices, while household estimate stays 1
-  const desktopEstDevices = Math.max(signedInDesktopSessions, overallDesktopHouseholds.est, desktopWinEst + desktopMacEst);
+  const desktopEstDevices = Math.max(effectiveSignedInDesktopSessions, overallDesktopHouseholds.est, desktopWinEst + desktopMacEst);
   const desktopPeakDailyIps = overallDesktopHouseholds.peakDaily;
 
   const crossPlatformOverlapRate = cleanDesktopIpDays > 0 ? overlappingDesktopIpDays / cleanDesktopIpDays : 0;
   // Subtract registered desktop households/users (same unit) from household estimates; sessions only from device upper bound
-  const desktopAnonHouseholdsEst = Math.max(0, overallDesktopHouseholds.est - signedInDesktopUsers);
-  const desktopAnonDevicesEst = Math.max(0, desktopEstDevices - signedInDesktopSessions);
+  const desktopAnonHouseholdsEst = Math.max(0, overallDesktopHouseholds.est - effectiveSignedInDesktopUsers);
+  const desktopAnonDevicesEst = Math.max(0, desktopEstDevices - effectiveSignedInDesktopSessions);
   const desktopAnonOnlyUsers = Math.max(0, Math.round(desktopAnonHouseholdsEst * (1 - crossPlatformOverlapRate)));
   const desktopAnonPeakOnly = Math.max(
     0,
-    Math.round(Math.max(0, desktopPeakDailyIps - signedInDesktopUsers) * (1 - crossPlatformOverlapRate)),
+    Math.round(Math.max(0, desktopPeakDailyIps - effectiveSignedInDesktopUsers) * (1 - crossPlatformOverlapRate)),
+  );
+
+  // Estimate retained anonymous desktop-only users (active >=2 UTC days on 7d-90d, app-active on 24h)
+  const anonDesktopRetainedIps = new Set<string>();
+  const anonDesktopRetainedDailyIps = new Map<string, Set<string>>();
+  let siteScopedAuthedDesktopRetainedIps = 0;
+  for (const [ip, days] of desktopIpDays) {
+    const meetsRetention = multiDaySupported ? days.size >= 2 : desktopAppActiveIps.has(ip);
+    if (!meetsRetention) continue;
+    if (desktopAuthedIps.has(ip)) {
+      siteScopedAuthedDesktopRetainedIps++;
+      continue;
+    }
+    anonDesktopRetainedIps.add(ip);
+    for (const d of days) {
+      let s = anonDesktopRetainedDailyIps.get(d);
+      if (!s) {
+        s = new Set();
+        anonDesktopRetainedDailyIps.set(d, s);
+      }
+      s.add(ip);
+    }
+  }
+  const desktopAnonRetainedHouseholds = calibratePlatform(
+    anonDesktopRetainedIps,
+    desktopIpCountryWeights,
+    anonDesktopRetainedDailyIps,
+    0,
+  ).est;
+  const desktopAnonRetainedOnlyUsers = Math.min(
+    desktopAnonOnlyUsers,
+    Math.max(0, Math.round(desktopAnonRetainedHouseholds * (1 - crossPlatformOverlapRate))),
   );
 
   // 8. Unified registered vs unregistered product user counts & 3-point prediction interval
@@ -853,7 +914,7 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
   }
 
   const registeredExactUsers = exactRegisteredClientUserIds.size;
-  const registeredClientUsers = registeredExactUsers + signedInUnlinkedHandhelds;
+  const registeredClientUsers = registeredExactUsers + signedInUnlinkedHandhelds + siteScopedAuthedDesktop.est;
 
   const unregisteredProductUsers = anonHandheldClusters + desktopAnonOnlyUsers;
   const recommendedUsers = registeredClientUsers + unregisteredProductUsers;
@@ -875,8 +936,14 @@ export function computeFunnelsModel(input: FunnelComputeInput): AnalyticsFunnels
       retainedRegisteredSet.add(uid);
     }
   }
-  const retainedRegisteredUsers = Math.min(registeredClientUsers, retainedRegisteredSet.size + signedInUnlinkedRetained);
-  const retainedUnregisteredUsers = anonRetainedClusters;
+  const siteScopedAuthedDesktopRetained = siteScoped
+    ? Math.min(siteScopedAuthedDesktop.est, siteScopedAuthedDesktopRetainedIps)
+    : 0;
+  const retainedRegisteredUsers = Math.min(
+    registeredClientUsers,
+    retainedRegisteredSet.size + signedInUnlinkedRetained + siteScopedAuthedDesktopRetained,
+  );
+  const retainedUnregisteredUsers = anonRetainedClusters + desktopAnonRetainedOnlyUsers;
   const retainedProductUsers = retainedRegisteredUsers + retainedUnregisteredUsers;
 
   // 9. Daily trend series (sorted chronologically)
