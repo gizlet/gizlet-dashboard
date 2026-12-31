@@ -10,6 +10,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Table, Td, Th } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 import { formatRelative } from "@/lib/utils";
+import { previewComposite, type FormulaMode } from "@/lib/quality-formula";
 
 interface QualityFinding {
   rule?: string;
@@ -91,8 +92,6 @@ interface FormulaTrack {
   updated_at: string | null;
 }
 
-type FormulaMode = "weighted_mean_fill_missing" | "weighted_mean_renorm";
-
 interface FormulaConfig {
   version: number;
   mode: FormulaMode;
@@ -109,29 +108,6 @@ interface FormulaDraft {
   rank_factor_base: string;
   rank_factor_span: string;
   tracks: Record<string, { weight: string; missing_score: string; enabled: boolean }>;
-}
-
-function previewComposite(
-  mode: FormulaMode,
-  tracks: Array<{ track: string; weight: number; missing_score: number; enabled: boolean }>,
-  scores: Partial<Record<string, number>>,
-): { score: number | null; grade: string } {
-  const active = tracks.filter((t) => t.enabled && t.weight > 0);
-  const completed = active.filter((t) => scores[t.track] !== undefined);
-  if (!active.length || !completed.length) return { score: null, grade: "—" };
-  let raw: number;
-  if (mode === "weighted_mean_fill_missing") {
-    const denom = active.reduce((acc, t) => acc + t.weight, 0);
-    const num = active.reduce((acc, t) => acc + (scores[t.track] ?? t.missing_score) * t.weight, 0);
-    raw = num / denom;
-  } else {
-    const denom = completed.reduce((acc, t) => acc + t.weight, 0);
-    const num = completed.reduce((acc, t) => acc + (scores[t.track] as number) * t.weight, 0);
-    raw = num / denom;
-  }
-  const s = Math.max(0, Math.min(100, Math.round(raw)));
-  const grade = s >= 95 ? "A+" : s >= 90 ? "A" : s >= 80 ? "B" : s >= 70 ? "C" : s >= 60 ? "D" : "F";
-  return { score: s, grade };
 }
 
 export type QualityTrackFilter = "firefly" | "deep_ai" | "device_perf";
