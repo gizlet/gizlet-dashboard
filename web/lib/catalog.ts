@@ -2,7 +2,7 @@
  * Frontend catalog constants & display helpers for Gizlet shelves, platforms, and permissions.
  */
 
-export const STORE_SHELVES = ["game", "app", "service", "launcher", "installer"] as const;
+export const STORE_SHELVES = ["game", "app", "service", "launcher"] as const;
 export type StoreShelf = (typeof STORE_SHELVES)[number];
 
 export const ALL_SHELVES = [...STORE_SHELVES, "runtime"] as const;
@@ -62,18 +62,17 @@ export function isPrivilegedPermission(perm: string): boolean {
 /**
  * Determine whether to show a platform badge alongside the shelf badge in compact tables.
  * Preserves legacy `portmaster` and all ROM/port/native platform badges on games & apps,
- * while hiding redundant `native` on exclusive `installer` / `launcher` shelves.
+ * while hiding redundant `native` on the exclusive `launcher` shelf.
  */
 export function shouldShowPlatformBadge(platform: string | null | undefined, shelf: GizletShelf): boolean {
   if (!platform) return false;
-  if ((shelf === "installer" || shelf === "launcher") && platform === "native") return false;
+  if (shelf === "launcher" && platform === "native") return false;
   return true;
 }
 
 export function shelfBadgeVariant(
   shelf: GizletShelf,
-): "info" | "violet" | "outline" | "default" {
-  if (shelf === "installer") return "info";
+): "violet" | "outline" | "default" {
   if (shelf === "launcher") return "violet";
   if (shelf === "game" || shelf === "app") return "outline";
   return "default";

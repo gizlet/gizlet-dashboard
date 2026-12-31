@@ -471,7 +471,7 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.context().addCookies([{ name: name!, value: value!, url: origin }]);
 
     await page.goto("/gizlets");
-    await expect(page.getByText("NES Installer")).toBeVisible();
+    await expect(page.getByText("Shelf Launcher")).toBeVisible();
     await expect(page.getByText("PM Classic")).toBeVisible();
     // Legacy portmaster package still shows readable portmaster badge
     await expect(page.locator("tbody").getByText("portmaster", { exact: true })).toBeVisible();
@@ -485,17 +485,24 @@ test.describe("Gizlet Dashboard E2E", () => {
     expect(platformValues).toContain("gba");
     expect(platformValues).toContain("nes");
 
-    // Filter to Installer shelf and toggle Awesome ON
-    await page.getByLabel("Filter shelf").selectOption("installer");
-    await expect(page.getByText("NES Installer")).toBeVisible();
+    // Shelf filter omits retired installer shelf while keeping launcher shelf
+    const shelfValues = await page.getByLabel("Filter shelf").locator("option").evaluateAll((opts) =>
+      opts.map((opt) => (opt as HTMLOptionElement).value),
+    );
+    expect(shelfValues).not.toContain("installer");
+    expect(shelfValues).toContain("launcher");
+
+    // Filter to Launcher shelf and toggle Awesome ON
+    await page.getByLabel("Filter shelf").selectOption("launcher");
+    await expect(page.getByText("Shelf Launcher")).toBeVisible();
     await expect(page.getByText("Overeaten")).toHaveCount(0);
 
-    const awesomeSwitch = page.getByRole("switch", { name: "Toggle Awesome for NES Installer" });
+    const awesomeSwitch = page.getByRole("switch", { name: "Toggle Awesome for Shelf Launcher" });
     await awesomeSwitch.click();
     await expect(awesomeSwitch).toHaveAttribute("aria-checked", "true");
 
-    // Inspect NES Installer: verifies installer badge, subcategories, and assets.scan / store.install permissions in EN & ZH-CN
-    await page.getByText("NES Installer").first().click();
+    // Inspect Shelf Launcher: verifies launcher badge, subcategories, and assets.scan / store.install permissions in EN & ZH-CN
+    await page.getByText("Shelf Launcher").first().click();
     await expect(page.getByText("Permissions (4)")).toBeVisible();
     await expect(page.getByText("Scan asset index")).toBeVisible();
     await expect(page.getByText("assets.scan", { exact: true })).toBeVisible();
@@ -504,26 +511,26 @@ test.describe("Gizlet Dashboard E2E", () => {
     await page.getByRole("button", { name: "Close" }).click();
 
     await page.getByRole("button", { name: "中文", exact: true }).click();
-    await expect(page.getByText("NES 安装器").first()).toBeVisible();
-    await page.getByText("NES 安装器").first().click();
+    await expect(page.getByText("书架启动器").first()).toBeVisible();
+    await page.getByText("书架启动器").first().click();
     await expect(page.getByText("系统权限 (4)")).toBeVisible();
     await expect(page.getByText("扫描资源索引")).toBeVisible();
     await expect(page.getByText("发起商店安装")).toBeVisible();
     await page.getByRole("button", { name: "关闭" }).click();
     await page.getByRole("button", { name: "EN", exact: true }).click();
 
-    // Store Featured tab: shelf filter bar includes Installers/Launchers and has no PortMaster chip
+    // Store Featured tab: shelf filter bar includes Launchers and has no Installers or PortMaster chip
     await page.getByRole("tab", { name: "Store Featured" }).click();
     const shelfGroup = page.getByRole("group", { name: "Filter Store Featured by shelf" });
-    await expect(shelfGroup.getByRole("button", { name: /Installers/i })).toBeVisible();
+    await expect(shelfGroup.getByRole("button", { name: /Installers/i })).toHaveCount(0);
     await expect(shelfGroup.getByRole("button", { name: /Launchers/i })).toBeVisible();
     await expect(shelfGroup.getByRole("button", { name: /PortMaster/i })).toHaveCount(0);
 
-    await shelfGroup.getByRole("button", { name: /Installers/i }).click();
-    await expect(page.getByText("NES Installer").first()).toBeVisible();
+    await shelfGroup.getByRole("button", { name: /Launchers/i }).click();
+    await expect(page.getByText("Shelf Launcher").first()).toBeVisible();
 
     // Clean up Awesome state back to false
-    await page.getByRole("switch", { name: "Toggle Awesome for NES Installer" }).first().click();
+    await page.getByRole("switch", { name: "Toggle Awesome for Shelf Launcher" }).first().click();
     await expect(page.getByText("No gizlets are currently marked Awesome.")).toBeVisible();
   });
 

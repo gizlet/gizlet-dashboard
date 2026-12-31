@@ -7,7 +7,7 @@ import {
   getCoreRowModel,
   useReactTable,
 } from "@tanstack/react-table";
-import { Download, LayoutGrid, Shield, Sparkles, Star, Trash2, X } from "lucide-react";
+import { LayoutGrid, Shield, Sparkles, Star, Trash2, X } from "lucide-react";
 import { apiFetch, type SessionInfo } from "@/lib/api";
 import {
   ALL_SHELVES,
@@ -138,7 +138,6 @@ function heroBadge(label: string) {
 function shelfBadge(shelf: GizletShelf, label: string) {
   return (
     <Badge variant={shelfBadgeVariant(shelf)}>
-      {shelf === "installer" && <Download className="h-2.5 w-2.5" />}
       {shelf === "launcher" && <LayoutGrid className="h-2.5 w-2.5" />}
       {label}
     </Badge>
