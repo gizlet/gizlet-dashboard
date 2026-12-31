@@ -176,12 +176,8 @@ gizletRoutes.get("/api/v1/gizlets", (c) =>
     }
     if (platform) {
       const includeExclusiveShelves =
-        shelfRaw === "installer" ||
         shelfRaw === "launcher" ||
-        categoryRaw === "installer" ||
         categoryRaw === "launcher" ||
-        subcategory === "installer" ||
-        subcategory === "installers" ||
         subcategory === "launcher" ||
         subcategory === "launchers" ||
         subcategory === "home-screen";
