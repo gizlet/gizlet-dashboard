@@ -10,6 +10,7 @@ import { Input, NativeSelect, Textarea } from "@/components/ui/input";
 import { Table, Td, Th } from "@/components/ui/primitives";
 import { useToast } from "@/components/ui/toast";
 import { formatRelative } from "@/lib/utils";
+import { previewComposite, type FormulaMode } from "@/lib/quality-formula";
 
 interface QualityFinding {
   rule?: string;
@@ -85,6 +86,7 @@ interface FormulaTrack {
   description: string;
   mode: "push" | "pull";
   weight: number;
+  missing_score: number;
   enabled: boolean;
   sort_order: number;
   updated_at: string | null;
@@ -92,13 +94,20 @@ interface FormulaTrack {
 
 interface FormulaConfig {
   version: number;
-  mode: string;
+  mode: FormulaMode;
   expression: string;
   rank_factor_base: number;
   rank_factor_span: number;
   updated_by: string | null;
   updated_at: string | null;
   tracks: FormulaTrack[];
+}
+
+interface FormulaDraft {
+  mode: FormulaMode;
+  rank_factor_base: string;
+  rank_factor_span: string;
+  tracks: Record<string, { weight: string; missing_score: string; enabled: boolean }>;
 }
 
 export type QualityTrackFilter = "firefly" | "deep_ai" | "device_perf";
@@ -530,6 +539,75 @@ export function QualityOverviewPanel({
     onError: (error) => toast(error instanceof Error ? error.message : t("quality.appealResolveFailed"), "error"),
   });
 
+  const [formulaDraft, setFormulaDraft] = React.useState<FormulaDraft | null>(null);
+
+  React.useEffect(() => {
+    if (!formula.data) return;
+    setFormulaDraft({
+      mode: formula.data.mode === "weighted_mean_renorm" ? "weighted_mean_renorm" : "weighted_mean_fill_missing",
+      rank_factor_base: String(formula.data.rank_factor_base),
+      rank_factor_span: String(formula.data.rank_factor_span),
+      tracks: Object.fromEntries(
+        formula.data.tracks.map((tr) => [
+          tr.track,
+          { weight: String(tr.weight), missing_score: String(tr.missing_score ?? 50), enabled: tr.enabled },
+        ]),
+      ),
+    });
+  }, [formula.data]);
+
+  const saveFormula = useMutation({
+    mutationFn: (payload: {
+      mode: FormulaMode;
+      rank_factor_base: number;
+      rank_factor_span: number;
+      tracks: Array<{ track: string; weight: number; missing_score: number; enabled: boolean }>;
+    }) => apiFetch<FormulaConfig>("/api/v1/quality/formula", { method: "PUT", body: payload }),
+    onSuccess: (updated) => {
+      toast(t("quality.formulaSaved", { version: updated.version }));
+      void qc.invalidateQueries({ queryKey: ["quality-formula"] });
+      void qc.invalidateQueries({ queryKey: ["quality-rank-preview"] });
+      void qc.invalidateQueries({ queryKey: ["quality-stats"] });
+    },
+    onError: (error) => toast(error instanceof Error ? error.message : t("quality.formulaSaveFailed"), "error"),
+  });
+
+  const effectiveMode: FormulaMode = formulaDraft?.mode ?? (formula.data?.mode === "weighted_mean_renorm" ? "weighted_mean_renorm" : "weighted_mean_fill_missing");
+  const effectiveBase = Number(formulaDraft?.rank_factor_base ?? formula.data?.rank_factor_base ?? 0.5);
+  const effectiveSpan = Number(formulaDraft?.rank_factor_span ?? formula.data?.rank_factor_span ?? 0.5);
+  const effectiveTracks = (formula.data?.tracks ?? []).map((tr) => {
+    const d = formulaDraft?.tracks[tr.track];
+    return {
+      ...tr,
+      weight: d ? Number(d.weight) : tr.weight,
+      missing_score: d ? Number(d.missing_score) : (tr.missing_score ?? 50),
+      enabled: d ? d.enabled : tr.enabled,
+    };
+  });
+  const formulaDirty = Boolean(
+    formula.data &&
+      formulaDraft &&
+      (formulaDraft.mode !== formula.data.mode ||
+        Number(formulaDraft.rank_factor_base) !== formula.data.rank_factor_base ||
+        Number(formulaDraft.rank_factor_span) !== formula.data.rank_factor_span ||
+        formula.data.tracks.some((tr) => {
+          const d = formulaDraft.tracks[tr.track];
+          return !d || Number(d.weight) !== tr.weight || Number(d.missing_score) !== (tr.missing_score ?? 50) || d.enabled !== tr.enabled;
+        })),
+  );
+  const previewSamples = [
+    { key: "fireflyOnly", label: t("quality.previewFireflyOnly"), scores: { firefly: 95 } },
+    { key: "withDeepGood", label: t("quality.previewWithDeepGood"), scores: { firefly: 95, deep_ai: 90 } },
+    { key: "withAllGood", label: t("quality.previewWithAllGood"), scores: { firefly: 95, deep_ai: 90, device_perf: 95 } },
+    { key: "withDeepBad", label: t("quality.previewWithDeepBad"), scores: { firefly: 95, deep_ai: 20 } },
+  ].map((sample) => {
+    const calc = previewComposite(effectiveMode, effectiveTracks, sample.scores);
+    const factor = calc.score === null || !Number.isFinite(effectiveBase) || !Number.isFinite(effectiveSpan)
+      ? null
+      : effectiveBase + (effectiveSpan * calc.score) / 100;
+    return { ...sample, ...calc, factor };
+  });
+
   const coveragePercent = stats.data?.coverage.packages ? Math.round((stats.data.coverage.assessed / stats.data.coverage.packages) * 100) : 0;
   const distributionMax = Math.max(1, ...(stats.data?.distribution.map((x) => x.count) ?? [1]));
 
@@ -576,22 +654,62 @@ export function QualityOverviewPanel({
           </div>
           <div className="flex items-center gap-2">
             <Badge variant="outline" className="font-mono">v{formula.data?.version ?? 1}</Badge>
-            <Badge variant="outline">{t("quality.formulaReadOnly")}</Badge>
+            {!isAdmin && <Badge variant="outline">{t("quality.formulaReadOnly")}</Badge>}
           </div>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="grid gap-3 md:grid-cols-2">
-            <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+            <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-2">
+              <div className="text-[11px] font-semibold text-muted-foreground">{t("quality.formulaMode")}</div>
+              {isAdmin && formulaDraft ? (
+                <NativeSelect
+                  aria-label={t("quality.formulaMode")}
+                  value={formulaDraft.mode}
+                  onChange={(e) => setFormulaDraft({ ...formulaDraft, mode: e.target.value as FormulaMode })}
+                >
+                  <option value="weighted_mean_fill_missing">{t("quality.mode.fillMissing")}</option>
+                  <option value="weighted_mean_renorm">{t("quality.mode.renorm")}</option>
+                </NativeSelect>
+              ) : (
+                <div className="font-medium">
+                  {effectiveMode === "weighted_mean_fill_missing" ? t("quality.mode.fillMissing") : t("quality.mode.renorm")}
+                </div>
+              )}
               <div className="text-[11px] font-semibold text-muted-foreground">{t("quality.formulaExpression")}</div>
-              <code className="mt-1 block break-words font-mono text-[11px]">{formula.data?.expression ?? "—"}</code>
-              <div className="mt-2 text-[11px] text-muted-foreground">{t("quality.formulaMode")}: <span className="font-mono">{formula.data?.mode ?? "—"}</span></div>
+              <code className="block break-words font-mono text-[11px]">{formula.data?.expression ?? "—"}</code>
             </div>
-            <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+            <div className="rounded-md border border-border bg-muted/20 p-3 text-xs space-y-2">
               <div className="text-[11px] font-semibold text-muted-foreground">{t("quality.formulaRankFactor")}</div>
-              <code className="mt-1 block font-mono text-[11px]">
-                {`${(formula.data?.rank_factor_base ?? 0.5).toFixed(2)} + ${(formula.data?.rank_factor_span ?? 0.5).toFixed(2)} * score / 100`}
+              {isAdmin && formulaDraft ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">base</span>
+                    <Input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="2"
+                      value={formulaDraft.rank_factor_base}
+                      onChange={(e) => setFormulaDraft({ ...formulaDraft, rank_factor_base: e.target.value })}
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-muted-foreground">span</span>
+                    <Input
+                      type="number"
+                      step="0.05"
+                      min="0"
+                      max="2"
+                      value={formulaDraft.rank_factor_span}
+                      onChange={(e) => setFormulaDraft({ ...formulaDraft, rank_factor_span: e.target.value })}
+                    />
+                  </label>
+                </div>
+              ) : null}
+              <code className="block font-mono text-[11px]">
+                {`${(Number.isFinite(effectiveBase) ? effectiveBase : 0.5).toFixed(2)} + ${(Number.isFinite(effectiveSpan) ? effectiveSpan : 0.5).toFixed(2)} * score / 100`}
               </code>
-              <div className="mt-2 text-[11px] text-muted-foreground">
+              <div className="text-[11px] text-muted-foreground">
                 {t("quality.formulaApiHint")}
                 {formula.data?.updated_at ? ` · ${formatRelative(formula.data.updated_at, locale)}` : ""}
               </div>
@@ -604,13 +722,15 @@ export function QualityOverviewPanel({
                 <Th>{t("quality.col.mode")}</Th>
                 <Th>{t("quality.col.weight")}</Th>
                 <Th>{t("quality.col.share")}</Th>
+                <Th>{t("quality.col.missingScore")}</Th>
                 <Th>{t("quality.col.status")}</Th>
               </tr>
             </thead>
             <tbody>
-              {(formula.data?.tracks ?? []).map((item) => {
-                const enabledSum = (formula.data?.tracks ?? []).filter((x) => x.enabled).reduce((acc, x) => acc + x.weight, 0);
-                const share = item.enabled && enabledSum > 0 ? (item.weight / enabledSum) * 100 : 0;
+              {effectiveTracks.map((item) => {
+                const enabledSum = effectiveTracks.filter((x) => x.enabled && Number.isFinite(x.weight) && x.weight > 0).reduce((acc, x) => acc + x.weight, 0);
+                const share = item.enabled && enabledSum > 0 && Number.isFinite(item.weight) ? (item.weight / enabledSum) * 100 : 0;
+                const d = formulaDraft?.tracks[item.track];
                 return (
                   <tr key={item.track}>
                     <Td>
@@ -618,14 +738,139 @@ export function QualityOverviewPanel({
                       <div className="text-[11px] text-muted-foreground">{item.description}</div>
                     </Td>
                     <Td><Badge variant="outline" className="font-mono">{item.mode}</Badge></Td>
-                    <Td className="font-mono text-xs">{item.weight.toFixed(2)}</Td>
+                    <Td className="font-mono text-xs">
+                      {isAdmin && d && formulaDraft ? (
+                        <Input
+                          type="number"
+                          step="0.05"
+                          min="0"
+                          max="100"
+                          className="h-8 w-24 font-mono text-xs"
+                          value={d.weight}
+                          onChange={(e) =>
+                            setFormulaDraft({
+                              ...formulaDraft,
+                              tracks: { ...formulaDraft.tracks, [item.track]: { ...d, weight: e.target.value } },
+                            })
+                          }
+                        />
+                      ) : (
+                        item.weight.toFixed(2)
+                      )}
+                    </Td>
                     <Td className="font-mono text-xs">{share.toFixed(1)}%</Td>
-                    <Td><Badge variant={item.enabled ? "success" : "outline"}>{item.enabled ? t("quality.enabled") : t("quality.disabled")}</Badge></Td>
+                    <Td className="font-mono text-xs">
+                      {isAdmin && d && formulaDraft ? (
+                        <Input
+                          type="number"
+                          step="1"
+                          min="0"
+                          max="100"
+                          className="h-8 w-20 font-mono text-xs"
+                          value={d.missing_score}
+                          onChange={(e) =>
+                            setFormulaDraft({
+                              ...formulaDraft,
+                              tracks: { ...formulaDraft.tracks, [item.track]: { ...d, missing_score: e.target.value } },
+                            })
+                          }
+                        />
+                      ) : (
+                        String(item.missing_score)
+                      )}
+                    </Td>
+                    <Td>
+                      {isAdmin && d && formulaDraft ? (
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={d.enabled}
+                            onChange={(e) =>
+                              setFormulaDraft({
+                                ...formulaDraft,
+                                tracks: { ...formulaDraft.tracks, [item.track]: { ...d, enabled: e.target.checked } },
+                              })
+                            }
+                          />
+                          <span>{d.enabled ? t("quality.enabled") : t("quality.disabled")}</span>
+                        </label>
+                      ) : (
+                        <Badge variant={item.enabled ? "success" : "outline"}>{item.enabled ? t("quality.enabled") : t("quality.disabled")}</Badge>
+                      )}
+                    </Td>
                   </tr>
                 );
               })}
             </tbody>
           </Table>
+
+          <div className="rounded-md border border-border bg-muted/20 p-3 text-xs">
+            <div className="mb-2 text-[11px] font-semibold text-muted-foreground">{t("quality.formulaPreviewTitle")}</div>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              {previewSamples.map((sample) => (
+                <div key={sample.key} className="rounded border border-border bg-background/60 px-2.5 py-2">
+                  <div className="text-[11px] text-muted-foreground">{sample.label}</div>
+                  <div className="mt-1 font-mono text-sm font-semibold">
+                    {sample.score === null ? "unrated" : `${sample.score} · ${sample.grade}`}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    factor {sample.factor === null ? "—" : sample.factor.toFixed(3)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {isAdmin && formulaDraft && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!formulaDirty || saveFormula.isPending}
+                onClick={() => {
+                  if (!formula.data) return;
+                  setFormulaDraft({
+                    mode: formula.data.mode === "weighted_mean_renorm" ? "weighted_mean_renorm" : "weighted_mean_fill_missing",
+                    rank_factor_base: String(formula.data.rank_factor_base),
+                    rank_factor_span: String(formula.data.rank_factor_span),
+                    tracks: Object.fromEntries(
+                      formula.data.tracks.map((tr) => [
+                        tr.track,
+                        { weight: String(tr.weight), missing_score: String(tr.missing_score ?? 50), enabled: tr.enabled },
+                      ]),
+                    ),
+                  });
+                }}
+              >
+                {t("quality.formulaReset")}
+              </Button>
+              <Button
+                size="sm"
+                disabled={!formulaDirty || saveFormula.isPending}
+                onClick={() => {
+                  const baseVal = Number(formulaDraft.rank_factor_base);
+                  const spanVal = Number(formulaDraft.rank_factor_span);
+                  const payloadTracks = (formula.data?.tracks ?? []).map((tr) => {
+                    const d = formulaDraft.tracks[tr.track];
+                    return {
+                      track: tr.track,
+                      weight: Number(d?.weight ?? tr.weight),
+                      missing_score: Math.round(Number(d?.missing_score ?? tr.missing_score ?? 50)),
+                      enabled: Boolean(d?.enabled ?? tr.enabled),
+                    };
+                  });
+                  saveFormula.mutate({
+                    mode: formulaDraft.mode,
+                    rank_factor_base: baseVal,
+                    rank_factor_span: spanVal,
+                    tracks: payloadTracks,
+                  });
+                }}
+              >
+                {saveFormula.isPending ? t("quality.formulaSaving") : t("quality.formulaSave")}
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
 

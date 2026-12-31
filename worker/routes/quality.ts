@@ -20,14 +20,25 @@ export const qualityRoutes = new Hono<{ Bindings: Env }>();
 const KEY = ":host{github\\.com|gizlet\\.io}/:owner/:repo";
 const VALID_TRACKS = ["firefly", "deep_ai", "device_perf"] as const;
 type QualityTrack = (typeof VALID_TRACKS)[number];
+const VALID_FORMULA_MODES = ["weighted_mean_renorm", "weighted_mean_fill_missing"] as const;
+type QualityFormulaMode = (typeof VALID_FORMULA_MODES)[number];
+
+const DEFAULT_FORMULA_EXPRESSIONS: Record<QualityFormulaMode, string> = {
+  weighted_mean_renorm: "round(sum(track.score * track.weight) / sum(track.weight)) over completed enabled tracks",
+  weighted_mean_fill_missing: "round(sum(coalesce(track.score, track.missing_score) * track.weight) / sum(track.weight)) over enabled tracks",
+};
 
 function isQualityTrack(value: unknown): value is QualityTrack {
   return value === "firefly" || value === "deep_ai" || value === "device_perf";
 }
 
+function isFormulaMode(value: unknown): value is QualityFormulaMode {
+  return value === "weighted_mean_renorm" || value === "weighted_mean_fill_missing";
+}
+
 type QualityFormulaRow = {
   version: number;
-  mode: string;
+  mode: QualityFormulaMode;
   expression: string;
   rank_factor_base: number;
   rank_factor_span: number;
@@ -41,6 +52,7 @@ type QualityTrackRow = {
   description: string;
   mode: "push" | "pull";
   weight: number;
+  missing_score: number;
   enabled: boolean;
   sort_order: number;
   updated_at: Date | string;
@@ -143,13 +155,14 @@ async function readFormula(pool: PgExecutor) {
     ),
     queryAll<QualityTrackRow>(
       pool,
-      "SELECT track, label, description, mode, weight, enabled, sort_order, updated_at FROM public.quality_tracks ORDER BY sort_order ASC, track ASC",
+      "SELECT track, label, description, mode, weight, missing_score, enabled, sort_order, updated_at FROM public.quality_tracks ORDER BY sort_order ASC, track ASC",
     ),
   ]);
+  const mode: QualityFormulaMode = cfg?.mode === "weighted_mean_renorm" ? "weighted_mean_renorm" : "weighted_mean_fill_missing";
   return {
     version: cfg ? Number(cfg.version) : 1,
-    mode: cfg?.mode ?? "weighted_mean_renorm",
-    expression: cfg?.expression ?? "round(sum(track.score * track.weight) / sum(track.weight)) over completed enabled tracks",
+    mode,
+    expression: cfg?.expression ?? DEFAULT_FORMULA_EXPRESSIONS[mode],
     rank_factor_base: cfg ? Number(cfg.rank_factor_base) : 0.5,
     rank_factor_span: cfg ? Number(cfg.rank_factor_span) : 0.5,
     updated_by: cfg?.updated_by ?? "system",
@@ -160,6 +173,7 @@ async function readFormula(pool: PgExecutor) {
       description: t.description,
       mode: t.mode,
       weight: Number(t.weight),
+      missing_score: Number(t.missing_score ?? 50),
       enabled: Boolean(t.enabled),
       sort_order: Number(t.sort_order),
       updated_at: iso(t.updated_at),
@@ -695,9 +709,9 @@ qualityRoutes.put("/api/v1/quality/formula", (c) =>
     if (!body || typeof body !== "object") {
       return apiError(c, 400, "bad_request", "JSON object body is required");
     }
-    const mode = body.mode === undefined ? "weighted_mean_renorm" : body.mode;
-    if (mode !== "weighted_mean_renorm") {
-      return apiError(c, 400, "bad_request", "mode must be weighted_mean_renorm");
+    const requestedMode = body.mode === undefined ? null : body.mode;
+    if (requestedMode !== null && !isFormulaMode(requestedMode)) {
+      return apiError(c, 400, "bad_request", `mode must be one of ${VALID_FORMULA_MODES.join(", ")}`);
     }
     const expression = body.expression === undefined
       ? null
@@ -715,7 +729,7 @@ qualityRoutes.put("/api/v1/quality/formula", (c) =>
     if (span !== null && (!Number.isFinite(span) || span < 0 || span > 2)) {
       return apiError(c, 400, "bad_request", "rank_factor_span must be between 0 and 2");
     }
-    const trackPatches: Array<{ track: QualityTrack; weight?: number; enabled?: boolean; label?: string; description?: string }> = [];
+    const trackPatches: Array<{ track: QualityTrack; weight?: number; missing_score?: number; enabled?: boolean; label?: string; description?: string }> = [];
     if (body.tracks !== undefined) {
       if (!Array.isArray(body.tracks) || body.tracks.length === 0 || body.tracks.length > 10) {
         return apiError(c, 400, "bad_request", "tracks must be a non-empty array");
@@ -728,13 +742,20 @@ qualityRoutes.put("/api/v1/quality/formula", (c) =>
           return apiError(c, 400, "bad_request", "invalid or duplicate track name");
         }
         seen.add(entry.track);
-        const patch: { track: QualityTrack; weight?: number; enabled?: boolean; label?: string; description?: string } = { track: entry.track };
+        const patch: { track: QualityTrack; weight?: number; missing_score?: number; enabled?: boolean; label?: string; description?: string } = { track: entry.track };
         if (entry.weight !== undefined) {
           const w = Number(entry.weight);
           if (!Number.isFinite(w) || w < 0 || w > 100) {
             return apiError(c, 400, "bad_request", "track weight must be between 0 and 100");
           }
           patch.weight = w;
+        }
+        if (entry.missing_score !== undefined) {
+          const m = Number(entry.missing_score);
+          if (!Number.isInteger(m) || m < 0 || m > 100) {
+            return apiError(c, 400, "bad_request", "track missing_score must be an integer between 0 and 100");
+          }
+          patch.missing_score = m;
         }
         if (entry.enabled !== undefined) {
           if (typeof entry.enabled !== "boolean") return apiError(c, 400, "bad_request", "track enabled must be boolean");
@@ -760,11 +781,14 @@ qualityRoutes.put("/api/v1/quality/formula", (c) =>
       await queryAll(tx, "SELECT track FROM public.quality_tracks FOR UPDATE");
       await queryOne(tx, "SELECT id FROM public.quality_formula_config WHERE id = 1 FOR UPDATE");
       const before = await readFormula(tx);
+      const nextMode: QualityFormulaMode = requestedMode ?? before.mode;
+      const nextExpression = expression ?? (nextMode !== before.mode ? DEFAULT_FORMULA_EXPRESSIONS[nextMode] : null);
       const nextMap = new Map(before.tracks.map((t) => [t.track, { ...t }]));
       for (const patch of trackPatches) {
         const current = nextMap.get(patch.track);
         if (!current) continue;
         if (patch.weight !== undefined) current.weight = patch.weight;
+        if (patch.missing_score !== undefined) current.missing_score = patch.missing_score;
         if (patch.enabled !== undefined) current.enabled = patch.enabled;
         if (patch.label !== undefined) current.label = patch.label;
         if (patch.description !== undefined) current.description = patch.description;
@@ -779,9 +803,9 @@ qualityRoutes.put("/api/v1/quality/formula", (c) =>
         const next = nextMap.get(patch.track)!;
         await tx.query(
           `UPDATE public.quality_tracks
-              SET weight = $2, enabled = $3, label = $4, description = $5, updated_at = now()
+              SET weight = $2, missing_score = $3, enabled = $4, label = $5, description = $6, updated_at = now()
             WHERE track = $1`,
-          [patch.track, next.weight, next.enabled, next.label, next.description],
+          [patch.track, next.weight, next.missing_score, next.enabled, next.label, next.description],
         );
       }
       await tx.query(
@@ -794,7 +818,7 @@ qualityRoutes.put("/api/v1/quality/formula", (c) =>
                 updated_by = $5,
                 updated_at = now()
           WHERE id = 1`,
-        [mode, expression, base, span, actor.userId ?? actor.actorType],
+        [nextMode, nextExpression, base, span, actor.userId ?? actor.actorType],
       );
       await tx.query("SELECT public.refresh_all_gizlet_quality_ranks()");
       const after = await readFormula(tx);
@@ -1014,17 +1038,33 @@ qualityRoutes.get("/api/v1/quality/stats", (c) =>
 qualityRoutes.get("/api/v1/quality/rank-preview", (c) =>
   withStaff(c, { role: "curator" }, async (_actor, pool) => {
     const rows = await queryAll<{ repo: string; name: string | null; base_rank_score: number | null; quality_score: number | null; status: string | null; factor: number; effective_rank_score: number }>(pool, `
+      WITH enabled_summary AS (
+        SELECT COALESCE(SUM(weight), 0)::double precision AS total_weight,
+               COALESCE(SUM(missing_score::double precision * weight), 0)::double precision AS total_missing_weighted
+          FROM public.quality_tracks
+         WHERE enabled AND weight > 0
+      ),
+      cfg AS (
+        SELECT COALESCE(c.rank_factor_base, 0.5) AS base,
+               COALESCE(c.rank_factor_span, 0.5) AS span,
+               CASE
+                 WHEN COALESCE(c.mode, 'weighted_mean_fill_missing') = 'weighted_mean_fill_missing' AND es.total_weight > 0 THEN
+                   COALESCE(c.rank_factor_base, 0.5)
+                   + COALESCE(c.rank_factor_span, 0.5) * (es.total_missing_weighted / es.total_weight) / 100.0
+                 ELSE 1.0
+               END AS unrated_factor
+          FROM (SELECT 1) _
+          LEFT JOIN public.quality_formula_config c ON c.id = 1
+          CROSS JOIN enabled_summary es
+      )
       SELECT g.repo, g.name, g.rank_score AS base_rank_score, q.score AS quality_score,
-        CASE WHEN q.score IS NULL THEN 1::double precision
+        CASE WHEN q.score IS NULL THEN cfg.unrated_factor
              ELSE cfg.base + cfg.span * q.score::double precision / 100 END AS factor,
-        g.rank_score * CASE WHEN q.score IS NULL THEN 1::double precision
+        g.rank_score * CASE WHEN q.score IS NULL THEN cfg.unrated_factor
              ELSE cfg.base + cfg.span * q.score::double precision / 100 END AS effective_rank_score,
         CASE WHEN q.score IS NULL THEN NULL ELSE 'complete' END AS status
       FROM gizlets g
-      CROSS JOIN (
-        SELECT COALESCE(c.rank_factor_base, 0.5) AS base, COALESCE(c.rank_factor_span, 0.5) AS span
-        FROM (SELECT 1) _ LEFT JOIN public.quality_formula_config c ON c.id = 1
-      ) cfg
+      CROSS JOIN cfg
       LEFT JOIN LATERAL (
         SELECT p.file, p.revision, p.tag
         FROM packages p

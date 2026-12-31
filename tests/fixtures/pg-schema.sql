@@ -1448,19 +1448,20 @@ CREATE TABLE IF NOT EXISTS quality_tracks (
   description text NOT NULL,
   mode text NOT NULL CHECK (mode IN ('push','pull')),
   weight double precision NOT NULL CHECK (weight >= 0 AND weight <= 100),
+  missing_score integer NOT NULL DEFAULT 50 CHECK (missing_score BETWEEN 0 AND 100),
   enabled boolean NOT NULL DEFAULT true,
   sort_order integer NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
-INSERT INTO quality_tracks (track, label, description, mode, weight, enabled, sort_order) VALUES
-  ('firefly', 'Firefly', 'Static and metadata baseline review on Cloudflare Workers AI', 'push', 0.5, true, 1),
-  ('deep_ai', 'Deep AI', 'Deep package, UI, and runtime evaluation via local runner', 'pull', 0.3, true, 2),
-  ('device_perf', 'Device Perf', 'Real handheld R36 hardware performance benchmark', 'pull', 0.2, true, 3)
+INSERT INTO quality_tracks (track, label, description, mode, weight, missing_score, enabled, sort_order) VALUES
+  ('firefly', 'Firefly', 'Static and metadata baseline review on Cloudflare Workers AI', 'push', 0.2, 50, true, 1),
+  ('deep_ai', 'Deep AI', 'Deep package, UI, and runtime evaluation via local runner', 'pull', 0.4, 50, true, 2),
+  ('device_perf', 'Device Perf', 'Real handheld R36 hardware performance benchmark', 'pull', 0.4, 50, true, 3)
 ON CONFLICT (track) DO NOTHING;
 CREATE TABLE IF NOT EXISTS quality_formula_config (
   id integer PRIMARY KEY CHECK (id = 1),
   version integer NOT NULL DEFAULT 1,
-  mode text NOT NULL CHECK (mode IN ('weighted_mean_renorm')),
+  mode text NOT NULL CHECK (mode IN ('weighted_mean_renorm', 'weighted_mean_fill_missing')),
   expression text NOT NULL,
   rank_factor_base double precision NOT NULL DEFAULT 0.5 CHECK (rank_factor_base >= 0 AND rank_factor_base <= 2),
   rank_factor_span double precision NOT NULL DEFAULT 0.5 CHECK (rank_factor_span >= 0 AND rank_factor_span <= 2),
@@ -1468,7 +1469,7 @@ CREATE TABLE IF NOT EXISTS quality_formula_config (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 INSERT INTO quality_formula_config (id, version, mode, expression, rank_factor_base, rank_factor_span, updated_by)
-VALUES (1, 1, 'weighted_mean_renorm', 'round(sum(track.score * track.weight) / sum(track.weight)) over completed enabled tracks', 0.5, 0.5, 'system')
+VALUES (1, 1, 'weighted_mean_fill_missing', 'round(sum(coalesce(track.score, track.missing_score) * track.weight) / sum(track.weight)) over enabled tracks', 0.5, 0.5, 'system')
 ON CONFLICT (id) DO NOTHING;
 CREATE OR REPLACE VIEW quality_track_scores AS
  SELECT DISTINCT ON (j.repo,j.tag,j.revision,j.file,j.track)
@@ -1482,19 +1483,42 @@ CREATE OR REPLACE VIEW quality_scores AS
  WITH ranked AS (
    SELECT ts.*, first_value(ts.sha256) OVER (PARTITION BY ts.repo,ts.tag,ts.revision,ts.file ORDER BY ts.seq DESC) AS latest_sha256
    FROM quality_track_scores ts
+ ),
+ cfg AS (
+   SELECT COALESCE(c.mode, 'weighted_mean_fill_missing') AS mode
+   FROM (SELECT 1) AS one
+   LEFT JOIN quality_formula_config c ON c.id = 1
+ ),
+ enabled_summary AS (
+   SELECT COALESCE(SUM(weight), 0)::double precision AS total_weight,
+          COALESCE(SUM(missing_score::double precision * weight), 0)::double precision AS total_missing_weighted
+   FROM quality_tracks
+   WHERE enabled AND weight > 0
+ ),
+ grouped AS (
+   SELECT r.repo,r.tag,r.revision,r.file,
+          (array_agg(r.target ORDER BY r.seq DESC))[1] AS target,
+          (array_agg(r.tier ORDER BY r.seq DESC))[1] AS tier,
+          r.latest_sha256 AS sha256,
+          max(r.seq) AS seq,
+          (array_agg(r.job_id ORDER BY r.seq DESC))[1] AS job_id,
+          LEAST(100, GREATEST(0, round(
+            CASE
+              WHEN cfg.mode = 'weighted_mean_fill_missing' AND es.total_weight > 0 THEN
+                (es.total_missing_weighted + SUM((r.score - t.missing_score)::double precision * t.weight)) / es.total_weight
+              ELSE
+                SUM(r.score::double precision * t.weight) / SUM(t.weight)
+            END
+          )::integer)) AS score
+   FROM ranked r JOIN quality_tracks t ON t.track=r.track
+   CROSS JOIN cfg
+   CROSS JOIN enabled_summary es
+   WHERE r.sha256=r.latest_sha256 AND t.enabled AND t.weight > 0
+   GROUP BY r.repo,r.tag,r.revision,r.file,r.latest_sha256,cfg.mode,es.total_weight,es.total_missing_weighted
+   HAVING sum(t.weight) > 0
  )
- SELECT r.repo,r.tag,r.revision,r.file,
-        (array_agg(r.target ORDER BY r.seq DESC))[1] AS target,
-        (array_agg(r.tier ORDER BY r.seq DESC))[1] AS tier,
-        r.latest_sha256 AS sha256,
-        max(r.seq) AS seq,
-        round(sum(r.score::double precision * t.weight) / sum(t.weight))::integer AS score,
-        quality_grade(round(sum(r.score::double precision * t.weight) / sum(t.weight))::integer) AS grade,
-        (array_agg(r.job_id ORDER BY r.seq DESC))[1] AS job_id
- FROM ranked r JOIN quality_tracks t ON t.track=r.track
- WHERE r.sha256=r.latest_sha256 AND t.enabled AND t.weight > 0
- GROUP BY r.repo,r.tag,r.revision,r.file,r.latest_sha256
- HAVING sum(t.weight) > 0;
+ SELECT repo,tag,revision,file,target,tier,sha256,seq,score,quality_grade(score) AS grade,job_id
+ FROM grouped;
 DROP FUNCTION IF EXISTS quality_enqueue(text,text,integer,text,text,text,boolean);
 CREATE OR REPLACE FUNCTION quality_enqueue(k text,t text,rev integer,f text,digest text,who text,trial boolean,p_track text DEFAULT 'firefly') RETURNS text LANGUAGE plpgsql AS $$
 DECLARE job text; v_judger text;

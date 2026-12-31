@@ -168,8 +168,14 @@ Cookie: {{quality_cookie}}
 HTTP 200
 [Asserts]
 jsonpath "$.version" == 1
-jsonpath "$.mode" == "weighted_mean_renorm"
+jsonpath "$.mode" == "weighted_mean_fill_missing"
 jsonpath "$.tracks" count == 3
+jsonpath "$.tracks[0].weight" == 0.2
+jsonpath "$.tracks[0].missing_score" == 50
+jsonpath "$.tracks[1].weight" == 0.4
+jsonpath "$.tracks[1].missing_score" == 50
+jsonpath "$.tracks[2].weight" == 0.4
+jsonpath "$.tracks[2].missing_score" == 50
 
 PUT {{base}}/api/v1/quality/formula
 Cookie: {{quality_cookie}}
@@ -184,12 +190,36 @@ PUT {{base}}/api/v1/quality/formula
 Cookie: {{quality_cookie}}
 Origin: {{origin}}
 Content-Type: application/json
-{"rank_factor_base":0.6,"rank_factor_span":0.4,"tracks":[{"track":"firefly","weight":0.4},{"track":"deep_ai","weight":0.4},{"track":"device_perf","weight":0.2}]}
+{"tracks":[{"track":"deep_ai","missing_score":101}]}
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_request"
+
+PUT {{base}}/api/v1/quality/formula
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"mode":"weighted_mean_renorm","rank_factor_base":0.6,"rank_factor_span":0.4,"tracks":[{"track":"firefly","weight":0.2,"missing_score":50},{"track":"deep_ai","weight":0.4,"missing_score":0},{"track":"device_perf","weight":0.4,"missing_score":50}]}
 HTTP 200
 [Asserts]
 jsonpath "$.version" == 2
+jsonpath "$.mode" == "weighted_mean_renorm"
+jsonpath "$.expression" contains "completed enabled tracks"
 jsonpath "$.rank_factor_base" == 0.6
 jsonpath "$.rank_factor_span" == 0.4
+jsonpath "$.tracks[1].missing_score" == 0
+
+PUT {{base}}/api/v1/quality/formula
+Cookie: {{quality_cookie}}
+Origin: {{origin}}
+Content-Type: application/json
+{"mode":"weighted_mean_fill_missing","tracks":[{"track":"deep_ai","missing_score":50}]}
+HTTP 200
+[Asserts]
+jsonpath "$.version" == 3
+jsonpath "$.mode" == "weighted_mean_fill_missing"
+jsonpath "$.expression" contains "missing_score"
+jsonpath "$.tracks[1].missing_score" == 50
 
 GET {{base}}/api/v1/audit-logs?action=quality.formula.update&target_id=default
 Cookie: {{quality_cookie}}
