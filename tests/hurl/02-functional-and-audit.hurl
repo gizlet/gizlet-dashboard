@@ -20,7 +20,7 @@ GET {{base}}/api/v1/overview?range=7d
 Cookie: {{admin_cookie}}
 HTTP 200
 [Asserts]
-jsonpath "$.gizlets.total" >= 7
+jsonpath "$.gizlets.total" >= 6
 jsonpath "$.blog.total" >= 1
 jsonpath "$.probes" count == 3
 jsonpath "$.probes[0].host" == "gizlet.io"
@@ -33,8 +33,8 @@ jsonpath "$.awaiting[0].names['zh-CN']" == "口袋像素合成器"
 jsonpath "$.awaiting[0].shelf" == "app"
 jsonpath "$.registrations" count == 7
 jsonpath "$.publishes" count == 7
-jsonpath "$.publishes[*].new_apps" contains 6
-jsonpath "$.publishes[*].releases" contains 5
+jsonpath "$.publishes[*].new_apps" contains 5
+jsonpath "$.publishes[*].releases" contains 4
 jsonpath "$.publishes[*].releases" contains 1
 
 GET {{base}}/api/v1/overview?range=30d

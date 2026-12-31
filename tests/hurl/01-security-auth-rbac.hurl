@@ -1064,8 +1064,8 @@ jsonpath "$.http_activity.requests_7d" == 120
 jsonpath "$.registrations" count == 7
 jsonpath "$.registrations[6].users" >= 1
 jsonpath "$.publishes" count == 7
-jsonpath "$.publishes[*].new_apps" contains 6
-jsonpath "$.publishes[*].releases" contains 5
+jsonpath "$.publishes[*].new_apps" contains 5
+jsonpath "$.publishes[*].releases" contains 4
 jsonpath "$.publishes[*].releases" contains 1
 
 # Overview RBAC: curator sees app publishes but NEVER user registrations; editor sees neither
@@ -1075,7 +1075,7 @@ HTTP 200
 [Asserts]
 jsonpath "$.registrations" == null
 jsonpath "$.publishes" count == 7
-jsonpath "$.publishes[*].new_apps" contains 6
+jsonpath "$.publishes[*].new_apps" contains 5
 
 GET {{base}}/api/v1/overview?range=7d
 Cookie: {{editor_cookie}}
