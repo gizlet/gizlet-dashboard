@@ -14,9 +14,13 @@
         ? d.body
         : `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body { margin: 0; font-family: system-ui, -apple-system, sans-serif; }</style></head><body>${d.body}</body></html>`;
       if (/^https?:\/\/[^/\s]+$/.test(siteOrigin)) {
+        // Rewrite root-relative resource element URLs (src/href/poster) to SITE_ORIGIN so
+        // <script src>, <link href>, <img src>, <audio/video src> resolve cleanly without
+        // emitting ACAO: * from dashboard.gizlet.io.
+        doc = doc.replace(/(\b(?:src|href|poster)\s*=\s*)(["'])(\/assets\/blog\/posts\/)/gi, `$1$2${siteOrigin}$3`);
         const originJson = JSON.stringify(siteOrigin).replace(/</g, "\\u003c");
         const editorJson = JSON.stringify(editor).replace(/</g, "\\u003c");
-        const shim = `<script>(function(){var s=${originJson},e=${editorJson},p="/assets/blog/posts/",f=window.fetch;if(!f)return;window.fetch=function(i,n){if(typeof i==="string"&&i.indexOf(p)===0)i=s+i;else if(i instanceof URL&&i.origin===e&&i.pathname.indexOf(p)===0)i=s+i.pathname+i.search;else if(typeof Request!=="undefined"&&i instanceof Request){try{var u=new URL(i.url);if(u.origin===e&&u.pathname.indexOf(p)===0)i=new Request(s+u.pathname+u.search,i);}catch(x){}}return f.call(this,i,n);};})();<\/script>`;
+        const shim = `<script>(function(){var s=${originJson},e=${editorJson},p="/assets/blog/posts/",f=window.fetch;if(f){window.fetch=function(i,n){if(typeof i==="string"&&i.indexOf(p)===0)i=s+i;else if(i instanceof URL&&i.origin===e&&i.pathname.indexOf(p)===0)i=s+i.pathname+i.search;else if(typeof Request!=="undefined"&&i instanceof Request){try{var u=new URL(i.url);if(u.origin===e&&u.pathname.indexOf(p)===0)i=new Request(s+u.pathname+u.search,i);}catch(x){}}return f.call(this,i,n);};}var X=window.XMLHttpRequest;if(X&&X.prototype&&X.prototype.open){var o=X.prototype.open;X.prototype.open=function(m,u){if(typeof u==="string"&&u.indexOf(p)===0)u=s+u;else if(u instanceof URL&&u.origin===e&&u.pathname.indexOf(p)===0)u=s+u.pathname+u.search;arguments[1]=u;return o.apply(this,arguments);};}})();<\/script>`;
         const headMatch = /<head\b[^>]*>/i.exec(doc) || /<html\b[^>]*>/i.exec(doc) || /<!doctype[^>]*>/i.exec(doc);
         if (headMatch) {
           const idx = headMatch.index + headMatch[0].length;

@@ -297,6 +297,10 @@ export async function deletePostAsset(
     );
     if (!deleted) return null;
 
+    // Delete from R2 inside the locked transaction before COMMIT so transient R2 failures
+    // roll back the tombstone and remain cleanly retryable (R2 delete is idempotent).
+    await env.BUCKET.delete(blogAssetKey(postId, name));
+
     const sum = await queryOne<{ used_bytes: number }>(
       client,
       `SELECT COALESCE(SUM(size_bytes), 0)::bigint AS used_bytes
@@ -309,7 +313,6 @@ export async function deletePostAsset(
 
   if (!txResult) return { problem: "not_found" };
 
-  await env.BUCKET.delete(blogAssetKey(postId, name));
   return {
     deleted: name,
     freed_bytes: txResult.freedBytes,
@@ -321,13 +324,14 @@ export async function deletePostAsset(
 
 /**
  * Atomically delete a blog post (cascading `blog_assets`) and purge its active R2 objects.
- * Acquiring `FOR UPDATE` on `blog_posts` serializes against concurrent `uploadPostAsset()` calls.
+ * Acquiring `FOR UPDATE` on `blog_posts` serializes against concurrent `uploadPostAsset()` calls,
+ * and deleting R2 keys before COMMIT keeps transient R2 failures cleanly retryable.
  */
 export async function deletePostAndPurgeAssets(
   env: Pick<Env, "HYPERDRIVE" | "DEV_HOST_OVERRIDE" | "BUCKET">,
   postId: number,
 ): Promise<{ deleted: boolean; purgedAssets: number }> {
-  const names = await withTransaction<string[] | null>(env, async (client) => {
+  const purged = await withTransaction<number | null>(env, async (client) => {
     const post = await queryOne<{ id: number }>(
       client,
       "SELECT id FROM blog_posts WHERE id = $1 FOR UPDATE",
@@ -340,15 +344,14 @@ export async function deletePostAndPurgeAssets(
       "SELECT name FROM blog_assets WHERE post_id = $1 AND deleted_at IS NULL",
       [postId],
     );
+    const keys = rows.map((r) => blogAssetKey(postId, r.name));
+    for (let i = 0; i < keys.length; i += 1000) {
+      await env.BUCKET.delete(keys.slice(i, i + 1000));
+    }
     await client.query("DELETE FROM blog_posts WHERE id = $1", [postId]);
-    return rows.map((r) => r.name);
+    return keys.length;
   });
 
-  if (names === null) return { deleted: false, purgedAssets: 0 };
-
-  const keys = names.map((name) => blogAssetKey(postId, name));
-  for (let i = 0; i < keys.length; i += 1000) {
-    await env.BUCKET.delete(keys.slice(i, i + 1000));
-  }
-  return { deleted: true, purgedAssets: keys.length };
+  if (purged === null) return { deleted: false, purgedAssets: 0 };
+  return { deleted: true, purgedAssets: purged };
 }

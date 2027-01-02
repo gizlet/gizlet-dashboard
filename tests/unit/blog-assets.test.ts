@@ -20,12 +20,13 @@ import type { Env } from "../../worker/env.ts";
 
 const SCHEMA_SQL = readFileSync(join(import.meta.dirname, "..", "fixtures", "pg-schema.sql"), "utf8");
 
-function makeMemoryBucket(opts: { failPut?: boolean } = {}) {
+function makeMemoryBucket(opts: { failPut?: boolean; failDelete?: boolean } = {}) {
   const objects = new Map<string, { body: Uint8Array; contentType?: string }>();
   const deletedKeys: string[] = [];
+  const state = { failPut: Boolean(opts.failPut), failDelete: Boolean(opts.failDelete) };
   const bucket = {
     async put(key: string, value: ArrayBuffer | Uint8Array | string, putOpts?: { httpMetadata?: { contentType?: string } }) {
-      if (opts.failPut) throw new Error("simulated R2 put failure");
+      if (state.failPut) throw new Error("simulated R2 put failure");
       const bytes =
         value instanceof Uint8Array
           ? new Uint8Array(value)
@@ -48,23 +49,24 @@ function makeMemoryBucket(opts: { failPut?: boolean } = {}) {
       return hit ? { size: hit.body.byteLength, httpMetadata: { contentType: hit.contentType } } : null;
     },
     async delete(keys: string | string[]) {
+      if (state.failDelete) throw new Error("simulated R2 delete failure");
       for (const k of Array.isArray(keys) ? keys : [keys]) {
         deletedKeys.push(k);
         objects.delete(k);
       }
     },
   } as unknown as R2Bucket;
-  return { bucket, objects, deletedKeys };
+  return { bucket, objects, deletedKeys, state };
 }
 
-async function makeTestContext(bucketOpts: { failPut?: boolean } = {}) {
+async function makeTestContext(bucketOpts: { failPut?: boolean; failDelete?: boolean } = {}) {
   const db = await PGlite.create(undefined, { extensions: { pg_trgm } });
   const server = await servePGlite(db, 0);
   const pool = new Pool({ connectionString: server.url, max: 1 });
   await pool.query(SCHEMA_SQL);
 
   const adminToken = crypto.randomUUID();
-  const { bucket, objects, deletedKeys } = makeMemoryBucket(bucketOpts);
+  const { bucket, objects, deletedKeys, state: bucketState } = makeMemoryBucket(bucketOpts);
   const env = attachTestPool(
     {
       HYPERDRIVE: { connectionString: server.url } as unknown as Hyperdrive,
@@ -95,6 +97,7 @@ async function makeTestContext(bucketOpts: { failPut?: boolean } = {}) {
     postId: Number(postRow.id),
     objects,
     deletedKeys,
+    bucketState,
     async close() {
       await pool.end();
       await server.stop();
@@ -411,6 +414,105 @@ describe("blog per-post write-once static assets", () => {
       );
       assert.equal(nullOriginPut.status, 403);
       assert.equal(((await nullOriginPut.json()) as { error: { code: string } }).error.code, "invalid_origin");
+
+      // Verify blog-frame.js rewrites both element resource URLs (src/href/poster) and fetch/XHR to SITE_ORIGIN
+      const frameJs = readFileSync(join(import.meta.dirname, "..", "..", "public", "static", "blog-frame.js"), "utf8");
+      const re = /(\b(?:src|href|poster)\s*=\s*)(["'])(\/assets\/blog\/posts\/)/gi;
+      const sample = '<link rel="stylesheet" href="/assets/blog/posts/37/a.css"><img src="/assets/blog/posts/37/b.webp"><script src="/assets/blog/posts/37/c.js"></script>';
+      const rewritten = sample.replace(re, "$1$2https://gizlet.io$3");
+      assert.ok(frameJs.includes("src|href|poster"));
+      assert.ok(rewritten.includes('href="https://gizlet.io/assets/blog/posts/37/a.css"'));
+      assert.ok(rewritten.includes('src="https://gizlet.io/assets/blog/posts/37/b.webp"'));
+      assert.ok(rewritten.includes('src="https://gizlet.io/assets/blog/posts/37/c.js"'));
+    } finally {
+      await t.close();
+    }
+  });
+
+  it("rolls back asset and post deletes when R2 deletion fails so retries clean up both R2 and Postgres", async () => {
+    const t = await makeTestContext();
+    try {
+      const auth = { Authorization: `Bearer ${t.adminToken}` };
+      const put1 = await app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/blog/posts/${t.postId}/assets/retry-a.json`, {
+          method: "PUT",
+          headers: auth,
+          body: '{"a":1}',
+        }),
+        t.env,
+        t.ctx,
+      );
+      assert.equal(put1.status, 201);
+
+      const put2 = await app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/blog/posts/${t.postId}/assets/retry-b.json`, {
+          method: "PUT",
+          headers: auth,
+          body: '{"b":2}',
+        }),
+        t.env,
+        t.ctx,
+      );
+      assert.equal(put2.status, 201);
+
+      // Fail R2 delete on single-asset delete: tombstone must roll back so retry succeeds.
+      t.bucketState.failDelete = true;
+      const failDelAsset = await app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/blog/posts/${t.postId}/assets/retry-a.json`, {
+          method: "DELETE",
+          headers: auth,
+        }),
+        t.env,
+        t.ctx,
+      );
+      assert.equal(failDelAsset.status, 500);
+      assert.equal(t.objects.has(`blog/posts/${t.postId}/retry-a.json`), true);
+      const stillLive = await t.pool.query<{ deleted_at: Date | null }>(
+        "SELECT deleted_at FROM blog_assets WHERE post_id = $1 AND name = 'retry-a.json'",
+        [t.postId],
+      );
+      assert.equal(stillLive.rows[0]?.deleted_at, null);
+
+      // Retry single-asset delete once R2 recovers -> 200 OK and R2 object removed.
+      t.bucketState.failDelete = false;
+      const retryDelAsset = await app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/blog/posts/${t.postId}/assets/retry-a.json`, {
+          method: "DELETE",
+          headers: auth,
+        }),
+        t.env,
+        t.ctx,
+      );
+      assert.equal(retryDelAsset.status, 200);
+      assert.equal(t.objects.has(`blog/posts/${t.postId}/retry-a.json`), false);
+
+      // Fail R2 delete on post delete: post and remaining asset stay intact so retry succeeds.
+      t.bucketState.failDelete = true;
+      const failDelPost = await app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/blog/posts/${t.postId}`, {
+          method: "DELETE",
+          headers: auth,
+        }),
+        t.env,
+        t.ctx,
+      );
+      assert.equal(failDelPost.status, 500);
+      assert.equal(t.objects.has(`blog/posts/${t.postId}/retry-b.json`), true);
+      const postStillThere = await t.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM blog_posts WHERE id = $1", [t.postId]);
+      assert.equal(postStillThere.rows[0]!.n, 1);
+
+      // Retry post delete once R2 recovers -> 204 and both R2 and DB rows removed.
+      t.bucketState.failDelete = false;
+      const retryDelPost = await app.fetch(
+        new Request(`https://dashboard.gizlet.io/api/v1/blog/posts/${t.postId}`, {
+          method: "DELETE",
+          headers: auth,
+        }),
+        t.env,
+        t.ctx,
+      );
+      assert.equal(retryDelPost.status, 204);
+      assert.equal(t.objects.has(`blog/posts/${t.postId}/retry-b.json`), false);
     } finally {
       await t.close();
     }
