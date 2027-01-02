@@ -345,7 +345,7 @@ export function checkCsrf(
   request: Request,
   env: Pick<Env, "DASHBOARD_ORIGIN">,
   actor: Pick<AuthActor, "usedCookie">,
-  opts: { allowImage?: boolean; allowEmptyBody?: boolean } = {},
+  opts: { allowImage?: boolean; allowBinary?: boolean; allowEmptyBody?: boolean } = {},
 ): { status: 400 | 403; code: string; message: string } | null {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return null;
@@ -365,6 +365,8 @@ export function checkCsrf(
       if (!ct.startsWith("image/")) {
         return { status: 400, code: "bad_request", message: "Content-Type must be image/*" };
       }
+    } else if (opts.allowBinary) {
+      // Raw binary upload (PUT); Origin === DASHBOARD_ORIGIN is already verified above.
     } else if (!opts.allowEmptyBody) {
       if (!ct.startsWith("application/json")) {
         return { status: 400, code: "bad_request", message: "Content-Type must be application/json" };
@@ -409,6 +411,7 @@ export interface GuardOptions {
   allowNonStaff?: boolean;
   requireAdminToken?: boolean;
   allowImage?: boolean;
+  allowBinary?: boolean;
   allowEmptyBody?: boolean;
 }
 
@@ -433,6 +436,7 @@ export async function withStaff(
     const { actor } = res;
     const csrf = checkCsrf(c.req.raw, c.env, actor, {
       allowImage: opts.allowImage,
+      allowBinary: opts.allowBinary,
       allowEmptyBody: opts.allowEmptyBody,
     });
     if (csrf) return apiError(c, csrf.status, csrf.code, csrf.message);

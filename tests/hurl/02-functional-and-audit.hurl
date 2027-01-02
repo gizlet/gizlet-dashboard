@@ -567,6 +567,83 @@ HTTP 200
 [Asserts]
 jsonpath "$.state" == "draft"
 
+# Per-post write-once static assets: list, upload, duplicate 409, delete, tombstone 409, cookie+Origin upload, and audit trail
+GET {{base}}/api/v1/blog/posts/{{post_id}}/assets
+Authorization: Bearer {{editor_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.post_id" == {{post_id}}
+jsonpath "$.used_bytes" == 0
+jsonpath "$.limit_bytes" == 20971520
+jsonpath "$.assets" count == 0
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}/assets/chunk-v1.json
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/octet-stream
+{"chunk":"v1","items":[1,2,3]}
+HTTP 201
+[Asserts]
+header "access-control-allow-origin" not exists
+jsonpath "$.asset.name" == "chunk-v1.json"
+jsonpath "$.asset.path" == "/assets/blog/posts/{{post_id}}/chunk-v1.json"
+jsonpath "$.asset.content_type" == "application/json; charset=utf-8"
+jsonpath "$.used_bytes" > 0
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}/assets/chunk-v1.json
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/octet-stream
+{"chunk":"overwrite"}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "asset_name_taken"
+jsonpath "$.error.deleted" == false
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}/assets/bad.html
+Authorization: Bearer {{editor_bearer}}
+Content-Type: text/html
+```
+<h1>no</h1>
+```
+HTTP 400
+[Asserts]
+jsonpath "$.error.code" == "bad_asset_name"
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}/assets/csrf.json
+Cookie: {{admin_cookie}}
+Origin: null
+Content-Type: application/octet-stream
+{"blocked":true}
+HTTP 403
+[Asserts]
+jsonpath "$.error.code" == "invalid_origin"
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}/assets/cookie-v1.txt
+Cookie: {{admin_cookie}}
+Origin: {{origin}}
+Content-Type: application/octet-stream
+```
+hello from cms cookie
+```
+HTTP 201
+[Asserts]
+jsonpath "$.asset.content_type" == "text/plain; charset=utf-8"
+
+DELETE {{base}}/api/v1/blog/posts/{{post_id}}/assets/chunk-v1.json
+Authorization: Bearer {{editor_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.deleted" == "chunk-v1.json"
+jsonpath "$.freed_bytes" > 0
+
+PUT {{base}}/api/v1/blog/posts/{{post_id}}/assets/chunk-v1.json
+Authorization: Bearer {{editor_bearer}}
+Content-Type: application/octet-stream
+{"chunk":"reuse-after-delete"}
+HTTP 409
+[Asserts]
+jsonpath "$.error.code" == "asset_name_taken"
+jsonpath "$.error.deleted" == true
+
 DELETE {{base}}/api/v1/blog/posts/{{post_id}}
 Authorization: Bearer {{editor_bearer}}
 HTTP 204
@@ -843,3 +920,17 @@ Authorization: Bearer {{editor_bearer}}
 HTTP 200
 [Asserts]
 jsonpath "$.logs[0].actor_email" == "eve@gizlet.test"
+
+GET {{base}}/api/v1/audit-logs?action=blog.asset.upload
+Authorization: Bearer {{editor_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].actor_email" == "eve@gizlet.test"
+jsonpath "$.logs[0].target_type" == "blog_post"
+
+GET {{base}}/api/v1/audit-logs?action=blog.asset.delete
+Authorization: Bearer {{editor_bearer}}
+HTTP 200
+[Asserts]
+jsonpath "$.logs[0].actor_email" == "eve@gizlet.test"
+jsonpath "$.logs[0].target_type" == "blog_post"

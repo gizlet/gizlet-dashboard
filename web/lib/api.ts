@@ -62,9 +62,60 @@ export async function apiUploadImage(file: File): Promise<{ name: string; path: 
       res.status,
       typeof errObj.code === "string" ? errObj.code : "upload_failed",
       typeof errObj.message === "string" ? errObj.message : `HTTP ${res.status}`,
+      errObj,
     );
   }
   return data as { name: string; path: string; type: string };
+}
+
+export interface BlogPostAsset {
+  name: string;
+  path: string;
+  size_bytes: number;
+  content_type: string;
+  sha256: string;
+  created_at: string;
+}
+
+export interface BlogPostAssetList {
+  post_id: number;
+  used_bytes: number;
+  limit_bytes: number;
+  remaining_bytes: number;
+  active_count: number;
+  max_active_count: number;
+  assets: BlogPostAsset[];
+}
+
+export async function apiUploadPostAsset(
+  postId: number,
+  name: string,
+  file: File,
+): Promise<{ asset: BlogPostAsset; used_bytes: number; limit_bytes: number; remaining_bytes: number }> {
+  const res = await fetch(`/api/v1/blog/posts/${postId}/assets/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: { "content-type": "application/octet-stream" },
+    body: await file.arrayBuffer(),
+  });
+  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!res.ok) {
+    const errObj = (data?.error && typeof data.error === "object" ? data.error : {}) as Record<string, unknown>;
+    throw new ApiError(
+      res.status,
+      typeof errObj.code === "string" ? errObj.code : "upload_failed",
+      typeof errObj.message === "string" ? errObj.message : `HTTP ${res.status}`,
+      errObj,
+    );
+  }
+  return data as { asset: BlogPostAsset; used_bytes: number; limit_bytes: number; remaining_bytes: number };
+}
+
+export async function apiDeletePostAsset(
+  postId: number,
+  name: string,
+): Promise<{ deleted: string; freed_bytes: number; used_bytes: number; limit_bytes: number; remaining_bytes: number }> {
+  return apiFetch(`/api/v1/blog/posts/${postId}/assets/${encodeURIComponent(name)}`, { method: "DELETE" });
 }
 
 export type Role = "admin" | "editor" | "curator";

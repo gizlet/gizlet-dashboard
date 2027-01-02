@@ -113,9 +113,11 @@ header "content-type" startsWith "text/html"
 header "content-security-policy" contains "sandbox allow-scripts"
 header "content-security-policy" not contains "allow-same-origin"
 header "content-security-policy" contains "frame-ancestors {{origin}}"
+header "access-control-allow-origin" not exists
 header "x-robots-tag" == "noindex, nofollow"
 header "x-frame-options" not exists
 body contains "data-preview=\"{{origin}}\""
+body contains "data-site="
 
 POST {{base}}/blog-frame/preview
 HTTP 405
