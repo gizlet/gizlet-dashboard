@@ -4,7 +4,6 @@ import { apiError, withStaff } from "../auth.ts";
 import { writeAudit } from "../audit.ts";
 import {
   createPost,
-  deletePost,
   FEATURED_MAX,
   featuredIds,
   getPost,
@@ -21,6 +20,14 @@ import {
   withdrawPost,
   type Locale,
 } from "../lib/blog.ts";
+import {
+  BLOG_ASSET_MAX_BYTES,
+  blogAssetContentType,
+  deletePostAndPurgeAssets,
+  deletePostAsset,
+  listPostAssets,
+  uploadPostAsset,
+} from "../lib/blog-assets.ts";
 import { BLOG_IMAGE_MAX_BYTES, storeBlogImage } from "../lib/blog-images.ts";
 import { PREVIEW_FRAME } from "../lib/frames.ts";
 import { linkedPosts, renderMarkdown, type PostCard } from "../lib/markdown.ts";
@@ -185,16 +192,103 @@ blogRoutes.delete("/api/v1/blog/posts/:id{[0-9]{1,15}}", (c) =>
   withStaff(c, { role: "editor", allowEmptyBody: true }, async (actor) => {
     const id = Number(c.req.param("id"));
     const before = await getPost(c.env, id);
-    const ok = await deletePost(c.env, id);
-    if (!ok) return apiError(c, 404, "not_found", "no such post");
+    const { deleted, purgedAssets } = await deletePostAndPurgeAssets(c.env, id);
+    if (!deleted) return apiError(c, 404, "not_found", "no such post");
     await writeAudit(c.env, c.req.raw, actor, {
       action: "blog.delete",
       targetType: "blog_post",
       targetId: String(id),
       before: before ? { slug: before.slug, title: before.title, published_slug: before.published_slug } : null,
-      after: { deleted: true },
+      after: { deleted: true, purged_assets: purgedAssets },
     });
     return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+  }),
+);
+
+blogRoutes.get("/api/v1/blog/posts/:id{[0-9]{1,15}}/assets", (c) =>
+  withStaff(c, { role: "editor" }, async () => {
+    const id = Number(c.req.param("id"));
+    const listed = await listPostAssets(c.env, id);
+    if (!listed) return apiError(c, 404, "not_found", "no such post");
+    return c.json(listed, 200, { "cache-control": "no-store" });
+  }),
+);
+
+blogRoutes.put("/api/v1/blog/posts/:id{[0-9]{1,15}}/assets/:name", (c) =>
+  withStaff(c, { role: "editor", allowBinary: true }, async (actor) => {
+    const id = Number(c.req.param("id"));
+    const name = c.req.param("name");
+    if (!blogAssetContentType(name)) {
+      return apiError(c, 400, "bad_asset_name", "invalid or unsupported asset filename", { field: "name" });
+    }
+    const declared = Number(c.req.header("content-length") ?? "0");
+    if (Number.isFinite(declared) && declared > BLOG_ASSET_MAX_BYTES) {
+      return apiError(c, 413, "too_large", "asset exceeds 5 MiB limit", { max_bytes: BLOG_ASSET_MAX_BYTES });
+    }
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (!bytes.length) return apiError(c, 400, "empty_asset", "empty asset body");
+    if (bytes.length > BLOG_ASSET_MAX_BYTES) {
+      return apiError(c, 413, "too_large", "asset exceeds 5 MiB limit", { max_bytes: BLOG_ASSET_MAX_BYTES });
+    }
+
+    const res = await uploadPostAsset(c.env, id, name, bytes, actor.userId ?? "admin_token");
+    if ("problem" in res) {
+      if (res.problem === "not_found") return apiError(c, 404, "not_found", "no such post");
+      if (res.problem === "bad_name") {
+        return apiError(c, 400, "bad_asset_name", "invalid or unsupported asset filename", { field: "name" });
+      }
+      if (res.problem === "empty") return apiError(c, 400, "empty_asset", "empty asset body");
+      if (res.problem === "file_too_large") {
+        return apiError(c, 413, "too_large", "asset exceeds 5 MiB limit", { max_bytes: res.max_bytes });
+      }
+      if (res.problem === "asset_name_taken") {
+        return apiError(
+          c,
+          409,
+          "asset_name_taken",
+          "asset filename was already used for this post; upload under a new filename",
+          { name: res.name, deleted: res.deleted },
+        );
+      }
+      if (res.problem === "asset_count_limit") {
+        return apiError(c, 400, "asset_count_limit", "post asset file count limit reached", {
+          active_count: res.active_count,
+          max_active_count: res.max_active_count,
+          total_count: res.total_count,
+          max_total_count: res.max_total_count,
+        });
+      }
+      return apiError(c, 413, "asset_quota_exceeded", "post asset quota exceeded; delete obsolete assets and retry", {
+        incoming_bytes: res.incoming_bytes,
+        used_bytes: res.used_bytes,
+        limit_bytes: res.limit_bytes,
+        remaining_bytes: res.remaining_bytes,
+      });
+    }
+
+    await writeAudit(c.env, c.req.raw, actor, {
+      action: "blog.asset.upload",
+      targetType: "blog_post",
+      targetId: `${id}/${name}`,
+      after: res.asset,
+    });
+    return c.json(res, 201, { "cache-control": "no-store" });
+  }),
+);
+
+blogRoutes.delete("/api/v1/blog/posts/:id{[0-9]{1,15}}/assets/:name", (c) =>
+  withStaff(c, { role: "editor", allowEmptyBody: true }, async (actor) => {
+    const id = Number(c.req.param("id"));
+    const name = c.req.param("name");
+    const res = await deletePostAsset(c.env, id, name);
+    if ("problem" in res) return apiError(c, 404, "not_found", "no such asset");
+    await writeAudit(c.env, c.req.raw, actor, {
+      action: "blog.asset.delete",
+      targetType: "blog_post",
+      targetId: `${id}/${name}`,
+      after: res,
+    });
+    return c.json(res, 200, { "cache-control": "no-store" });
   }),
 );
 

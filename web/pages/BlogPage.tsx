@@ -1,10 +1,17 @@
 import * as React from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ImagePlus, Pin, Plus, Trash2 } from "lucide-react";
-import { ApiError, apiFetch, apiUploadImage } from "@/lib/api";
+import { ArrowDown, ArrowUp, Copy, ImagePlus, Paperclip, Pin, Plus, Trash2, Upload } from "lucide-react";
+import {
+  ApiError,
+  apiDeletePostAsset,
+  apiFetch,
+  apiUploadImage,
+  apiUploadPostAsset,
+  type BlogPostAssetList,
+} from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { formatRelative } from "@/lib/utils";
+import { formatBytes, formatRelative } from "@/lib/utils";
 import { BlogEditorCodeMirror } from "@/components/BlogEditorCodeMirror";
 import { SandboxedPreview } from "@/components/SandboxedPreview";
 import { Badge } from "@/components/ui/badge";
@@ -82,6 +89,12 @@ export function BlogPage({ dark }: { dark: boolean }) {
     enabled: typeof selectedId === "number",
   });
 
+  const { data: assetsData } = useQuery({
+    queryKey: ["blog-post-assets", selectedId],
+    queryFn: () => apiFetch<BlogPostAssetList>(`/api/v1/blog/posts/${selectedId}/assets`),
+    enabled: typeof selectedId === "number",
+  });
+
   const [slug, setSlug] = React.useState("");
   const [category, setCategory] = React.useState("news");
   const [format, setFormat] = React.useState<"markdown" | "html">("markdown");
@@ -102,6 +115,8 @@ export function BlogPage({ dark }: { dark: boolean }) {
   const [previewHtml, setPreviewHtml] = React.useState("");
   const previewContainerRef = React.useRef<HTMLDivElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const assetInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [uploadingAsset, setUploadingAsset] = React.useState(false);
 
   const snapshotOf = React.useCallback(
     (s: {
@@ -452,6 +467,31 @@ export function BlogPage({ dark }: { dark: boolean }) {
     featuredMut.mutate(next);
   };
 
+  const deleteAssetMut = useMutation({
+    mutationFn: ({ postId, name }: { postId: number; name: string }) => apiDeletePostAsset(postId, name),
+    onSuccess: (res, { postId }) => {
+      toast(t("blog.assets.deleted", { name: res.deleted, bytes: formatBytes(res.freed_bytes) }));
+      void qc.invalidateQueries({ queryKey: ["blog-post-assets", postId] });
+    },
+    onError: (err) => toast(err instanceof Error ? err.message : t("blog.assets.deleteFailed"), "error"),
+  });
+
+  const handleAssetFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || typeof selectedId !== "number") return;
+    setUploadingAsset(true);
+    try {
+      const res = await apiUploadPostAsset(selectedId, file.name, file);
+      toast(t("blog.assets.uploaded", { path: res.asset.path }));
+      void qc.invalidateQueries({ queryKey: ["blog-post-assets", selectedId] });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : t("blog.assets.uploadFailed"), "error");
+    } finally {
+      setUploadingAsset(false);
+    }
+  };
+
   const handleImageFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -568,7 +608,8 @@ export function BlogPage({ dark }: { dark: boolean }) {
           </Card>
         </div>
 
-        {/* Right Workspace: Editor */}
+        {/* Right Workspace: Editor + Static Assets */}
+        <div className="flex min-w-0 flex-col gap-4">
         <Card className="min-w-0">
           <CardHeader>
             <div className="min-w-0 flex-1">
@@ -795,6 +836,99 @@ export function BlogPage({ dark }: { dark: boolean }) {
             )}
           </CardContent>
         </Card>
+
+        {typeof selectedId === "number" && (
+          <Card className="min-w-0">
+            <CardHeader>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle className="flex items-center gap-1.5">
+                    <Paperclip className="h-3.5 w-3.5 text-muted-foreground" />
+                    {t("blog.assets.title")}
+                  </CardTitle>
+                  {assetsData && (
+                    <Badge className="font-mono">
+                      {t("blog.assets.quota", {
+                        used: formatBytes(assetsData.used_bytes),
+                        limit: formatBytes(assetsData.limit_bytes),
+                        count: assetsData.active_count,
+                        max: assetsData.max_active_count,
+                      })}
+                    </Badge>
+                  )}
+                </div>
+                <CardDescription>{t("blog.assets.desc", { id: selectedId })}</CardDescription>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <input ref={assetInputRef} type="file" className="hidden" onChange={handleAssetFile} />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={uploadingAsset}
+                  onClick={() => assetInputRef.current?.click()}
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t("blog.assets.upload")}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              {assetsData && (
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={`h-full transition-all ${
+                      assetsData.used_bytes / assetsData.limit_bytes >= 0.8 ? "bg-amber-500" : "bg-primary"
+                    }`}
+                    style={{
+                      width: `${Math.min(100, Math.round((assetsData.used_bytes / assetsData.limit_bytes) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+              {!assetsData || assetsData.assets.length === 0 ? (
+                <div className="py-2 text-xs text-muted-foreground">{t("blog.assets.empty")}</div>
+              ) : (
+                <div className="divide-y divide-border rounded-md border border-border">
+                  {assetsData.assets.map((asset) => (
+                    <div key={asset.name} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-mono font-medium">{asset.name}</div>
+                        <div className="truncate font-mono text-[10.5px] text-muted-foreground">
+                          {asset.path} · {formatBytes(asset.size_bytes)} · {asset.content_type}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(asset.path).then(() => {
+                              toast(t("blog.assets.copied", { path: asset.path }));
+                            });
+                          }}
+                        >
+                          <Copy className="h-3 w-3" />
+                          {t("blog.assets.copyPath")}
+                        </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          className="h-7 w-7 text-destructive hover:text-destructive"
+                          disabled={deleteAssetMut.isPending}
+                          aria-label={t("common.delete")}
+                          onClick={() => deleteAssetMut.mutate({ postId: selectedId, name: asset.name })}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        )}
+        </div>
       </div>
     </div>
   );

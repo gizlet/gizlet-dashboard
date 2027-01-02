@@ -51,12 +51,13 @@ app.all("/blog-frame/preview", (c) => {
     });
   }
   const origin = normalizeOrigin(c.env.DASHBOARD_ORIGIN);
-  const html = previewPageHtml(origin);
+  const siteOrigin = normalizeOrigin(c.env.SITE_ORIGIN);
+  const html = previewPageHtml(origin, siteOrigin);
   return new Response(c.req.method === "HEAD" ? null : html, {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
-      "content-security-policy": frameCsp(origin),
+      "content-security-policy": frameCsp(origin, siteOrigin),
       "x-robots-tag": "noindex, nofollow",
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",

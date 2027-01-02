@@ -11,9 +11,13 @@ export function frameHtml(src: string, title: string, live = 0): string {
 }
 
 /** Strict sandboxed CSP without allow-same-origin, framed only by dashboardOrigin. */
-export const frameCsp = (dashboardOrigin: string): string =>
-  `sandbox ${FRAME_SANDBOX}; default-src ${dashboardOrigin} https: data: blob:; script-src ${dashboardOrigin} https: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; ` +
-  `style-src ${dashboardOrigin} https: 'unsafe-inline'; connect-src ${dashboardOrigin} https: wss: data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors ${dashboardOrigin}`;
+export const frameCsp = (dashboardOrigin: string, siteOrigin?: string): string => {
+  const extra = siteOrigin && siteOrigin !== dashboardOrigin ? ` ${siteOrigin}` : "";
+  return (
+    `sandbox ${FRAME_SANDBOX}; default-src ${dashboardOrigin}${extra} https: data: blob:; script-src ${dashboardOrigin}${extra} https: blob: 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; ` +
+    `style-src ${dashboardOrigin}${extra} https: 'unsafe-inline'; connect-src ${dashboardOrigin}${extra} https: wss: data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors ${dashboardOrigin}`
+  );
+};
 
 export const isLiveFence = (line: string): boolean => /^html[ \t]+live$/.test(line.slice(3).trim());
 
@@ -30,7 +34,8 @@ export function liveBlocks(src: string): string[] {
   return blocks;
 }
 
-export function previewPageHtml(dashboardOrigin: string): string {
+export function previewPageHtml(dashboardOrigin: string, siteOrigin?: string): string {
   const script = `${dashboardOrigin}/static/blog-frame.js`;
-  return `<!doctype html><html lang="en" data-preview="${attr(dashboardOrigin)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Preview</title><style>body { margin: 0 }</style></head><body><script src="${attr(script)}"></script></body></html>`;
+  const siteAttr = siteOrigin ? ` data-site="${attr(siteOrigin)}"` : "";
+  return `<!doctype html><html lang="en" data-preview="${attr(dashboardOrigin)}"${siteAttr}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Preview</title><style>body { margin: 0 }</style></head><body><script src="${attr(script)}"></script></body></html>`;
 }
